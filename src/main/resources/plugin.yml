@@ -1,0 +1,38 @@
+name: ElementalPowers
+version: 1.1.0
+main: com.example.elemental.ElementalPowers
+api-version: '1.21'
+description: Fire, Wind, Water and Earth powers. Random element on join, command-key abilities, rerollable Elemental Core.
+commands:
+  element:
+    description: "(OPs only) Set elements or give the Elemental Core"
+    usage: /element <fire|wind|water|earth|random|none> [player]  OR  /element give [player] [amount]
+    permission: elemental.admin
+    permission-message: Only operators can use this command.
+  ability:
+    description: Use one of your element's abilities (or list them)
+    usage: /ability <1|2|3>
+    aliases: [ab, a]
+    permission: elemental.use
+  ability1:
+    description: Use ability 1 (bind this to a key!)
+    usage: /a1
+    aliases: [a1]
+    permission: elemental.use
+  ability2:
+    description: Use ability 2 (bind this to a key!)
+    usage: /a2
+    aliases: [a2]
+    permission: elemental.use
+  ability3:
+    description: Use ability 3 (bind this to a key!)
+    usage: /a3
+    aliases: [a3]
+    permission: elemental.use
+permissions:
+  elemental.admin:
+    description: Set elements and give Elemental Cores
+    default: op
+  elemental.use:
+    description: Use abilities
+    default: true
