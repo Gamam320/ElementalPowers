@@ -29,6 +29,10 @@ commands:
     usage: /a3
     aliases: [a3]
     permission: elemental.use
+  trust:
+    description: Trust other players so your abilities never affect each other
+    usage: /trust <request|accept|deny|remove|list> [player]
+    permission: elemental.use
 permissions:
   elemental.admin:
     description: Set elements and give Elemental Cores

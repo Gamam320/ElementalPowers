@@ -7,3 +7,9 @@ hotkeys: true
 
 # Fire passive: chance (0.0 - 1.0) to set an entity on fire when you hit it.
 ignite-chance: 0.30
+
+# Small cooldown display (action bar) in your element's colours.
+cooldown-ui: true
+# Number of leading spaces used to push the display to the right, towards the hunger bar.
+# Raise it to move the display further right, lower it to move it back to the centre.
+cooldown-ui-offset: 24
