@@ -3,6 +3,7 @@ package com.example.elemental;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
@@ -14,6 +15,7 @@ import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
@@ -23,8 +25,10 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.EntityToggleGlideEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.player.PlayerAnimationEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -41,6 +45,7 @@ import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
+import org.bukkit.potion.PotionEffectTypeCategory;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -59,6 +64,9 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     private Abilities abilities;
     private ElementCore core;
     private TrustManager trust;
+    private Halos halos;
+    private Modes modes;
+    private NamespacedKey haloKey;
 
     /** players whose element roll animation is running -> the element it will land on */
     private final Map<UUID, Element> rolling = new HashMap<>();
@@ -83,6 +91,10 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         saveDefaultConfig();
         elementKey = new NamespacedKey(this, "element");
         healthKey = new NamespacedKey(this, "earth_health");
+        haloKey = new NamespacedKey(this, "halo");
+        Fx.showOwnAbilityParticles = getConfig().getBoolean("show-own-ability-particles", false);
+        halos = new Halos();
+        modes = new Modes(this);
         abilities = new Abilities(this);
         core = new ElementCore(this);
         core.registerRecipe();
@@ -90,7 +102,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         trust.load();
 
         getServer().getPluginManager().registerEvents(this, this);
-        for (String name : List.of("element", "ability", "ability1", "ability2", "ability3", "trust")) {
+        for (String name : List.of("element", "ability", "ability1", "ability2", "ability3", "trust", "halo")) {
             var cmd = getCommand(name);
             if (cmd != null) {
                 cmd.setExecutor(this);
@@ -103,11 +115,13 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             for (Player p : getServer().getOnlinePlayers()) applyPassives(p);
         }, 20L, 100L);
 
-        // Element aura: ALWAYS on for everyone with an element, except while invisible.
+        // Halo: ALWAYS on above everyone's head who has an element, except while invisible.
         getServer().getScheduler().runTaskTimer(this, () -> {
+            double height = getConfig().getDouble("halo-height", 0.62);
             for (Player p : getServer().getOnlinePlayers()) {
                 Element e = getElement(p);
-                if (e != null && !rolling.containsKey(p.getUniqueId())) abilities.aura(p, e);
+                if (e == null || rolling.containsKey(p.getUniqueId())) continue;
+                halos.render(p, e, p.getPersistentDataContainer().get(haloKey, PersistentDataType.STRING), height);
             }
         }, 20L, 2L);
 
@@ -138,9 +152,11 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     }
 
     /**
-     * Small bar per ability in the element's colour, e.g.  1 ▲▲▲▲▲   2 ▲▲▲··  9s   3 ▲····  13s
-     * Filled symbols = how much of the cooldown has passed. Pushed right with leading spaces so it sits
-     * above the hunger bar (action bars are centred, so spaces on the left shift it right).
+     * Compact cooldown display, e.g.   ❄ 1● 2◑ 8   (element symbol, then one pie per ability).
+     *   ● bright, bold   = ready
+     *   ○ ◔ ◑ ◕          = filling up as the cooldown runs, with the seconds left beside it
+     * Pushed right with leading spaces so it sits above the hunger bar (action bars are centred, so spaces
+     * on the left shift it right).
      */
     private Component buildCooldownUi(Player p, Element e, long now) {
         Map<String, Long> cd = cooldowns.getOrDefault(p.getUniqueId(), Map.of());
@@ -149,6 +165,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
 
         TextComponent.Builder b = Component.text();
         b.append(Component.text(" ".repeat(offset)));
+        b.append(Component.text(e.glyph() + " ", e.color()));
 
         List<Abilities.Ability> list = abilities.list(e);
         for (int i = 0; i < list.size(); i++) {
@@ -157,19 +174,16 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             boolean ready = remain == 0L;
             boolean flashing = flash != null && flash[0] == i + 1 && now < flash[1];
 
-            int segments = 5;
-            int filled = ready ? segments
-                    : (int) Math.floor((1.0 - remain / (ab.cooldownSeconds() * 1000.0)) * segments);
-            filled = Math.max(0, Math.min(segments, filled));
+            double done = ready ? 1.0 : 1.0 - remain / (ab.cooldownSeconds() * 1000.0);
+            String pie = ready ? "\u25CF" : done < 0.25 ? "\u25CB" : done < 0.5 ? "\u25D4" : done < 0.75 ? "\u25D1" : "\u25D5";
 
-            NamedTextColor numColor = flashing ? NamedTextColor.RED : (ready ? e.color() : NamedTextColor.GRAY);
-            b.append(Component.text((i + 1) + " ", numColor));
-            b.append(Component.text(e.glyph().repeat(filled), e.color()));
-            b.append(Component.text("\u00B7".repeat(segments - filled), NamedTextColor.DARK_GRAY));
+            TextColor keyColor = flashing ? NamedTextColor.RED : (ready ? NamedTextColor.WHITE : NamedTextColor.DARK_GRAY);
+            b.append(Component.text(String.valueOf(i + 1), keyColor));
+            b.append(ready ? Component.text(pie, e.color(), TextDecoration.BOLD) : Component.text(pie, e.color()));
             if (!ready) {
-                b.append(Component.text(" " + (int) Math.ceil(remain / 1000.0) + "s", NamedTextColor.GRAY));
+                b.append(Component.text(" " + (int) Math.ceil(remain / 1000.0), NamedTextColor.DARK_GRAY));
             }
-            if (i < list.size() - 1) b.append(Component.text("   "));
+            if (i < list.size() - 1) b.append(Component.text("  "));
         }
         return b.build();
     }
@@ -185,6 +199,18 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     public void onDisable() {
         // anyone mid-roll gets their element right now so nothing is lost
         for (Player p : getServer().getOnlinePlayers()) finishRollNow(p);
+    }
+
+    public Abilities abilities() {
+        return abilities;
+    }
+
+    public Halos halos() {
+        return halos;
+    }
+
+    Modes modes() {
+        return modes;
     }
 
     public boolean isTrusted(Player a, Player b) {
@@ -247,17 +273,18 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         rollTasks.put(id, task);
     }
 
+    /** Shows the element before and after the current one, dimmed, so the names visibly "spin" past. */
     private Component rollSubtitle(Element current) {
-        TextComponent.Builder b = Component.text();
         Element[] all = Element.values();
-        for (int i = 0; i < all.length; i++) {
-            Element e = all[i];
-            b.append(e == current
-                    ? Component.text(e.displayName(), e.color(), TextDecoration.BOLD)
-                    : Component.text(e.displayName(), NamedTextColor.DARK_GRAY));
-            if (i < all.length - 1) b.append(Component.text("   "));
-        }
-        return b.build();
+        Element before = all[Math.floorMod(current.ordinal() - 1, all.length)];
+        Element after = all[(current.ordinal() + 1) % all.length];
+        return Component.text()
+                .append(Component.text(before.displayName(), NamedTextColor.DARK_GRAY))
+                .append(Component.text("   "))
+                .append(Component.text(current.displayName(), current.color(), TextDecoration.BOLD))
+                .append(Component.text("   "))
+                .append(Component.text(after.displayName(), NamedTextColor.DARK_GRAY))
+                .build();
     }
 
     /** Ends a roll immediately and gives the player the element it was heading for (used on quit / shutdown). */
@@ -318,6 +345,17 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             case FIRE -> giveInfinite(p, PotionEffectType.FIRE_RESISTANCE);
             case WATER -> giveInfinite(p, PotionEffectType.DOLPHINS_GRACE);
             case EARTH -> addBonusHearts(p);
+            case DARK, LIGHT -> { // Clarity
+                p.removePotionEffect(PotionEffectType.BLINDNESS);
+                p.removePotionEffect(PotionEffectType.DARKNESS);
+            }
+            case ACID -> { // no negative potion effects at all
+                for (PotionEffect active : p.getActivePotionEffects()) {
+                    if (active.getType().getCategory() == PotionEffectTypeCategory.HARMFUL) {
+                        p.removePotionEffect(active.getType());
+                    }
+                }
+            }
             default -> { }
         }
     }
@@ -369,6 +407,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
 
         if (ab.action().test(p)) {
             cd.put(ab.name(), now + ab.cooldownSeconds() * 1000L);
+            halos.pulse(p); // the halo flares for a moment
         } else {
             failFlash.put(id, new long[]{slot, now + 1000L});
         }
@@ -441,6 +480,8 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         lastUiSent.remove(id);
         holdUntil.remove(id);
         failFlash.remove(id);
+        halos.forget(id);
+        modes.forget(id);
     }
 
     /** WIND passive: no fall damage. */
@@ -464,6 +505,65 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
                 && ThreadLocalRandom.current().nextDouble() < getConfig().getDouble("ignite-chance", 0.30)) {
             target.setFireTicks(100);
         }
+    }
+
+    // ------------------------------------------------------- ELEMENT PASSIVES + MODES
+
+    /** Clarity (Dark/Light) blocks blindness and darkness; Acid blocks every negative effect. */
+    @EventHandler(ignoreCancelled = true)
+    public void onPotionEffect(EntityPotionEffectEvent ev) {
+        if (!(ev.getEntity() instanceof Player p)) return;
+        PotionEffect incoming = ev.getNewEffect();
+        if (incoming == null) return;
+        Element e = getElement(p);
+        if (e == null) return;
+
+        PotionEffectType type = incoming.getType();
+        boolean blocked = switch (e) {
+            case DARK, LIGHT -> type.equals(PotionEffectType.BLINDNESS) || type.equals(PotionEffectType.DARKNESS);
+            case ACID -> type.getCategory() == PotionEffectTypeCategory.HARMFUL;
+            default -> false;
+        };
+        if (blocked) ev.setCancelled(true);
+    }
+
+    /** ICE passive: shift + right-click boots to give them Frost Walker. */
+    @EventHandler(ignoreCancelled = true)
+    public void onIceBoots(PlayerInteractEvent ev) {
+        if (ev.getAction() != Action.RIGHT_CLICK_AIR && ev.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Player p = ev.getPlayer();
+        if (!p.isSneaking() || getElement(p) != Element.ICE || rolling.containsKey(p.getUniqueId())) return;
+
+        EquipmentSlot hand = ev.getHand();
+        if (hand == null) return;
+        ItemStack boots = p.getInventory().getItem(hand);
+        if (boots == null || !boots.getType().name().endsWith("_BOOTS")) return;
+
+        ev.setCancelled(true); // don't equip them
+        if (boots.getEnchantmentLevel(Enchantment.FROST_WALKER) > 0) {
+            say(p, Component.text("These boots already have Frost Walker.", NamedTextColor.GRAY));
+            return;
+        }
+        boots.addUnsafeEnchantment(Enchantment.FROST_WALKER, 2);
+        p.getInventory().setItem(hand, boots);
+        p.playSound(p.getLocation(), "block.amethyst_block.chime", 1.0f, 1.4f);
+        say(p, Component.text("Frost Walker added to your boots.", Element.ICE.color()));
+    }
+
+    /** DARK Life Steal / LIGHT Solar: they change how your normal hits behave. */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onSolarHit(EntityDamageByEntityEvent ev) {
+        modes.solarHit(ev);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onLifeStealHit(EntityDamageByEntityEvent ev) {
+        modes.lifeStealHit(ev);
+    }
+
+    @EventHandler
+    public void onSwing(PlayerAnimationEvent ev) {
+        modes.swing(ev);
     }
 
     // ------------------------------------------------------------- FROZEN PLAYERS
@@ -586,6 +686,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
                 if (sender instanceof Player p) trust.handle(p, args);
                 else sender.sendMessage("Players only.");
             }
+            case "halo" -> handleHalo(sender, args);
             default -> { }
         }
         return true;
@@ -667,6 +768,38 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         }
     }
 
+    /** /halo list | /halo <id|default> [player]   (operators only) */
+    private void handleHalo(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("elemental.admin")) {
+            sender.sendMessage(Component.text("Only operators can use this command.", NamedTextColor.RED));
+            return;
+        }
+        if (args.length == 0 || args[0].equalsIgnoreCase("list")) {
+            sender.sendMessage(Component.text("Halos:", NamedTextColor.GRAY));
+            for (HaloStyle style : halos.all()) {
+                sender.sendMessage(Component.text(" - " + style.id() + "  (" + style.displayName() + ")", NamedTextColor.GRAY));
+            }
+            sender.sendMessage(Component.text("/halo <id> [player]   or   /halo default [player]", NamedTextColor.GRAY));
+            return;
+        }
+        Player target = resolveTarget(sender, args, 1);
+        if (target == null) return;
+
+        String id = args[0].toLowerCase();
+        if (id.equals("default") || id.equals("none")) {
+            target.getPersistentDataContainer().remove(haloKey);
+            sender.sendMessage(Component.text(target.getName() + " is using their element's default halo.", NamedTextColor.GRAY));
+            return;
+        }
+        HaloStyle style = halos.get(id);
+        if (style == null) {
+            sender.sendMessage(Component.text("Unknown halo. Use /halo list.", NamedTextColor.RED));
+            return;
+        }
+        target.getPersistentDataContainer().set(haloKey, PersistentDataType.STRING, style.id());
+        sender.sendMessage(Component.text(target.getName() + " now has the " + style.displayName() + " halo.", NamedTextColor.GRAY));
+    }
+
     private void handleAbility(CommandSender sender, String[] args) {
         if (!(sender instanceof Player p)) {
             sender.sendMessage("Players only.");
@@ -706,6 +839,14 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             return filter(List.of("1", "2", "3"), args[0]);
         } else if (name.equals("trust") && sender instanceof Player p) {
             return trust.tab(p, args);
+        } else if (name.equals("halo")) {
+            if (!sender.hasPermission("elemental.admin")) return List.of();
+            if (args.length == 1) {
+                List<String> options = new ArrayList<>(List.of("list", "default"));
+                for (HaloStyle style : halos.all()) options.add(style.id());
+                return filter(options, args[0]);
+            }
+            if (args.length == 2) return null; // online player names
         }
         return List.of();
     }

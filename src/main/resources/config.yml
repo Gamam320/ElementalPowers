@@ -8,8 +8,46 @@ hotkeys: true
 # Fire passive: chance (0.0 - 1.0) to set an entity on fire when you hit it.
 ignite-chance: 0.30
 
-# Small cooldown display (action bar) in your element's colours.
+# ---- Halo (the always-on effect floating above your head) ----
+# How far above your eyes the halo floats.
+halo-height: 0.62
+# false = you can't see your own ability particles (explosions, beams...), only other players can.
+# The halo is always visible to you either way.
+show-own-ability-particles: false
+
+# ---- Cooldown display (small action-bar display in your element's colours) ----
 cooldown-ui: true
-# Number of leading spaces used to push the display to the right, towards the hunger bar.
+# Leading spaces used to push the display right, towards the hunger bar.
 # Raise it to move the display further right, lower it to move it back to the centre.
 cooldown-ui-offset: 24
+
+# ---- Cooldowns (seconds) ----
+# No ability can have a cooldown shorter than this, whatever is set below.
+min-cooldown-seconds: 15
+cooldowns:
+  # Fire
+  explosion: 15
+  flame_bolt: 15
+  # Wind
+  dash: 15
+  wind_palm: 15
+  cyclone: 15
+  # Water
+  water_jet: 15
+  tidal_wave: 15
+  # Earth
+  photosynthesis: 15
+  grapple: 15
+  quake: 15
+  # Dark
+  void: 15
+  life_steal: 15
+  # Light
+  flare: 15
+  solar: 15
+  # Acid
+  acid_burst: 15
+  poison_cloud: 15
+  # Ice
+  freeze: 15
+  ice_shards: 15

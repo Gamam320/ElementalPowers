@@ -33,6 +33,11 @@ commands:
     description: Trust other players so your abilities never affect each other
     usage: /trust <request|accept|deny|remove|list> [player]
     permission: elemental.use
+  halo:
+    description: "(OPs only) List halos or choose one"
+    usage: /halo <list|default|id> [player]
+    permission: elemental.admin
+    permission-message: Only operators can use this command.
 permissions:
   elemental.admin:
     description: Set elements and give Elemental Cores
