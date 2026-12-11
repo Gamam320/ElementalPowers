@@ -1,6 +1,7 @@
 package com.example.elemental;
 
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Material;
@@ -43,15 +44,26 @@ public final class ElementCore {
         ItemMeta meta = item.getItemMeta();
         meta.displayName(Component.text("Elemental Core", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD)
                 .decoration(TextDecoration.ITALIC, false));
+        // one coloured line listing every element
+        TextComponent.Builder elements = Component.text();
+        Element[] all = Element.values();
+        for (int i = 0; i < all.length; i++) {
+            elements.append(Component.text(all[i].displayName() + (i < all.length - 1 ? "  " : ""), all[i].color()));
+        }
         meta.lore(List.of(
+                Component.text("A crystallised shard of raw elemental power.", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+                Component.text(" "),
                 Component.text("Right-click to reroll your element.", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
-                Component.text("You always get a different one.", NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false),
-                Component.text("Fire ", NamedTextColor.RED)
-                        .append(Component.text("Wind ", NamedTextColor.AQUA))
-                        .append(Component.text("Water ", NamedTextColor.BLUE))
-                        .append(Component.text("Earth", NamedTextColor.GREEN))
-                        .decoration(TextDecoration.ITALIC, false)
+                Component.text("You always land on a different one.", NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false),
+                Component.text(" "),
+                elements.build().decoration(TextDecoration.ITALIC, false)
         ));
+        // Optional custom texture: set core-item-model in config.yml (see the resource pack guide)
+        String model = plugin.getConfig().getString("core-item-model", "");
+        if (model != null && !model.isBlank()) {
+            NamespacedKey key = NamespacedKey.fromString(model.trim());
+            if (key != null) meta.setItemModel(key);
+        }
         meta.setEnchantmentGlintOverride(true);
         meta.getPersistentDataContainer().set(itemKey, PersistentDataType.BYTE, (byte) 1);
         item.setItemMeta(meta);

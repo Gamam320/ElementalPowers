@@ -1,0 +1,98 @@
+package com.example.elemental;
+
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.persistence.PersistentDataType;
+
+/**
+ * Cooldown for the spear's Lunge enchantment (default 20 seconds, config: lunge-cooldown-seconds).
+ *
+ * How it works: when a player swings a spear that has Lunge, the lunge fires as normal, then the plugin takes the
+ * Lunge enchantment off that spear and remembers the level and the time it's due back on the item itself.
+ * About once a second it hands the enchantment back to any spear whose time is up. Because the enchantment is
+ * physically gone during the cooldown, the lunge can't be used, and it works for every player (element or not).
+ */
+final class Lunge {
+
+    private final ElementalPowers plugin;
+    private final NamespacedKey readyKey;
+    private final NamespacedKey levelKey;
+
+    Lunge(ElementalPowers plugin) {
+        this.plugin = plugin;
+        this.readyKey = new NamespacedKey(plugin, "lunge_ready_at");
+        this.levelKey = new NamespacedKey(plugin, "lunge_level");
+    }
+
+    static boolean isSpear(ItemStack item) {
+        return item != null && item.getType().name().endsWith("_SPEAR");
+    }
+
+    /** Called on every arm swing. If the held spear has Lunge, start its cooldown just after the lunge fires. */
+    void onSwing(Player p) {
+        ItemStack held = p.getInventory().getItemInMainHand();
+        if (!isSpear(held) || held.getEnchantmentLevel(Enchantment.LUNGE) <= 0) return;
+        Material type = held.getType();
+        Bukkit.getScheduler().runTaskLater(plugin, () -> startCooldown(p, type), 2L);
+    }
+
+    private void startCooldown(Player p, Material type) {
+        if (!p.isOnline()) return;
+        ItemStack held = p.getInventory().getItemInMainHand();
+        if (held.getType() != type) return;
+        int level = held.getEnchantmentLevel(Enchantment.LUNGE);
+        if (level <= 0) return;
+
+        long seconds = Math.max(1, plugin.getConfig().getInt("lunge-cooldown-seconds", 20));
+        ItemMeta meta = held.getItemMeta();
+        meta.getPersistentDataContainer().set(readyKey, PersistentDataType.LONG, System.currentTimeMillis() + seconds * 1000L);
+        meta.getPersistentDataContainer().set(levelKey, PersistentDataType.INTEGER, level);
+        held.setItemMeta(meta);
+        held.removeEnchantment(Enchantment.LUNGE);
+
+        plugin.say(p, Component.text("Lunge cooling down (" + seconds + "s)", NamedTextColor.GRAY));
+    }
+
+    /** Runs about once a second: gives Lunge back to any of the player's spears whose cooldown is over. */
+    void restoreDue(Player p) {
+        long now = System.currentTimeMillis();
+        PlayerInventory inv = p.getInventory();
+        boolean restored = false;
+        for (int i = 0; i < inv.getSize(); i++) {
+            ItemStack item = inv.getItem(i);
+            if (!isSpear(item) || !item.hasItemMeta()) continue;
+            PersistentDataContainer pdc = item.getItemMeta().getPersistentDataContainer();
+            Long ready = pdc.get(readyKey, PersistentDataType.LONG);
+            if (ready == null || now < ready) continue;
+
+            Integer level = pdc.get(levelKey, PersistentDataType.INTEGER);
+            ItemMeta meta = item.getItemMeta();
+            meta.getPersistentDataContainer().remove(readyKey);
+            meta.getPersistentDataContainer().remove(levelKey);
+            item.setItemMeta(meta);
+            if (level != null && level > 0) item.addUnsafeEnchantment(Enchantment.LUNGE, level);
+            restored = true;
+        }
+        if (restored) plugin.say(p, Component.text("Lunge ready", NamedTextColor.GREEN));
+    }
+
+    /** For the cooldown display: null = not holding a lunge spear, 0 = ready, otherwise seconds left. */
+    Integer secondsLeft(Player p) {
+        ItemStack held = p.getInventory().getItemInMainHand();
+        if (!isSpear(held)) return null;
+        if (held.getEnchantmentLevel(Enchantment.LUNGE) > 0) return 0;
+        if (!held.hasItemMeta()) return null;
+        Long ready = held.getItemMeta().getPersistentDataContainer().get(readyKey, PersistentDataType.LONG);
+        if (ready == null) return null;
+        return (int) Math.max(0, Math.ceil((ready - System.currentTimeMillis()) / 1000.0));
+    }
+}

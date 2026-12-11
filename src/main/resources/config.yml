@@ -6,7 +6,7 @@ random-element-on-join: true
 hotkeys: true
 
 # Fire passive: chance (0.0 - 1.0) to set an entity on fire when you hit it.
-ignite-chance: 0.30
+ignite-chance: 0.15
 
 # ---- Halo (the always-on effect floating above your head) ----
 # How far above your eyes the halo floats.
@@ -15,11 +15,23 @@ halo-height: 0.62
 # The halo is always visible to you either way.
 show-own-ability-particles: false
 
-# ---- Cooldown display (small action-bar display in your element's colours) ----
+# ---- Cooldown display ----
+# Text line on the action bar: "1 Explosion ✔   2 Flame Bolt 9" (name + tick = ready, number = seconds left).
 cooldown-ui: true
-# Leading spaces used to push the display right, towards the hunger bar.
-# Raise it to move the display further right, lower it to move it back to the centre.
-cooldown-ui-offset: 24
+# Leading spaces used to push the text right, towards the hunger bar.
+# Raise it to move the text further right, lower it to move it back to the centre.
+cooldown-ui-offset: 40
+# The air-bubble row above the food bar fills up as your slowest cooldown recovers (survival/adventure only).
+cooldown-bubbles: true
+
+# ---- Spear Lunge cooldown (seconds) ----
+lunge-cooldown-seconds: 20
+
+# ---- Elemental Core texture ----
+# Leave empty to use the normal echo shard texture. After you've added the resource pack (see the guide),
+# set this to: elementalpowers:elemental_core
+core-item-model: ""
+
 
 # ---- Cooldowns (seconds) ----
 # No ability can have a cooldown shorter than this, whatever is set below.

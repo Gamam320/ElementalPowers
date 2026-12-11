@@ -24,6 +24,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityAirChangeEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.EntityToggleGlideEvent;
@@ -52,8 +53,10 @@ import org.bukkit.scheduler.BukkitTask;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -66,6 +69,16 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     private TrustManager trust;
     private Halos halos;
     private Modes modes;
+    private Lunge lunge;
+
+    /** the victim of the ability hit currently being applied (see markTrueDamage) */
+    private volatile UUID trueTarget;
+    private volatile boolean trueShield;
+
+    /** players whose air-bubble bar is currently showing a cooldown, and the last air value we set */
+    private final Set<UUID> bubbleActive = new HashSet<>();
+    private final Map<UUID, Integer> bubbleLast = new HashMap<>();
+    private boolean settingAir;
     private NamespacedKey haloKey;
 
     /** players whose element roll animation is running -> the element it will land on */
@@ -95,6 +108,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         Fx.showOwnAbilityParticles = getConfig().getBoolean("show-own-ability-particles", false);
         halos = new Halos();
         modes = new Modes(this);
+        lunge = new Lunge(this);
         abilities = new Abilities(this);
         core = new ElementCore(this);
         core.registerRecipe();
@@ -102,7 +116,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         trust.load();
 
         getServer().getPluginManager().registerEvents(this, this);
-        for (String name : List.of("element", "ability", "ability1", "ability2", "ability3", "trust", "halo")) {
+        for (String name : List.of("element", "ability", "ability1", "ability2", "ability3", "abilities", "trust", "halo")) {
             var cmd = getCommand(name);
             if (cmd != null) {
                 cmd.setExecutor(this);
@@ -127,18 +141,31 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
 
         // Cooldown display (only sends a packet when it changed, or once every 1.5s to keep it on screen)
         getServer().getScheduler().runTaskTimer(this, this::updateCooldownUis, 20L, 2L);
+
+        // Lunge: hand the enchantment back to spears whose cooldown is over
+        getServer().getScheduler().runTaskTimer(this, () -> {
+            for (Player p : getServer().getOnlinePlayers()) lunge.restoreDue(p);
+        }, 40L, 20L);
     }
 
     // ------------------------------------------------------------ COOLDOWN UI
 
     private void updateCooldownUis() {
-        if (!getConfig().getBoolean("cooldown-ui", true)) return;
+        boolean text = getConfig().getBoolean("cooldown-ui", true);
+        boolean bubbles = getConfig().getBoolean("cooldown-bubbles", true);
         long now = System.currentTimeMillis();
         for (Player p : getServer().getOnlinePlayers()) {
-            Element e = getElement(p);
-            if (e == null) continue;
             UUID id = p.getUniqueId();
-            if (rolling.containsKey(id)) continue; // roll animation in progress
+            Element e = getElement(p);
+            if (e == null || rolling.containsKey(id)) {
+                releaseBubbles(p);
+                continue;
+            }
+
+            if (bubbles) updateBubbles(p, e, now);
+            else releaseBubbles(p);
+
+            if (!text) continue;
             if (now < holdUntil.getOrDefault(id, 0L)) continue; // a message is being shown
 
             Component ui = buildCooldownUi(p, e, now);
@@ -151,21 +178,86 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         }
     }
 
+    // ---- the air-bubble bar (sits above the food bar, like the bubbles when you're underwater)
+
     /**
-     * Compact cooldown display, e.g.   ❄ 1● 2◑ 8   (element symbol, then one pie per ability).
-     *   ● bright, bold   = ready
-     *   ○ ◔ ◑ ◕          = filling up as the cooldown runs, with the seconds left beside it
-     * Pushed right with leading spaces so it sits above the hunger bar (action bars are centred, so spaces
-     * on the left shift it right).
+     * While any ability is cooling down, the bubble row above your food bar fills up as the SLOWEST cooldown
+     * recovers (10 bubbles = fully ready). When everything is ready it disappears. Underwater it steps aside
+     * and your real air is restored, so drowning is never affected. (Minecraft only draws this row in
+     * survival/adventure, so creative players just get the text line.)
+     */
+    private void updateBubbles(Player p, Element e, long now) {
+        UUID id = p.getUniqueId();
+        Map<String, Long> cd = cooldowns.getOrDefault(id, Map.of());
+
+        boolean cooling = false;
+        long worst = 0L;
+        double progress = 1.0;
+        for (Abilities.Ability ab : abilities.list(e)) {
+            long remain = Math.max(0L, cd.getOrDefault(ab.name(), 0L) - now);
+            if (remain > worst) {
+                worst = remain;
+                progress = 1.0 - remain / (ab.cooldownSeconds() * 1000.0);
+                cooling = true;
+            }
+        }
+        if (!cooling || p.isUnderWater() || p.isDead()) {
+            releaseBubbles(p);
+            return;
+        }
+
+        int max = p.getMaximumAir();
+        int target = (int) Math.round(Math.max(0.0, Math.min(1.0, progress)) * max);
+        target = Math.min(target, max - 1); // at max the bubbles would hide
+        Integer last = bubbleLast.get(id);
+        if (last == null || Math.abs(last - target) >= Math.max(1, max / 40)) {
+            setAir(p, target);
+            bubbleLast.put(id, target);
+        }
+        bubbleActive.add(id);
+    }
+
+    /** Gives the player their normal air back and stops the bubble bar. */
+    private void releaseBubbles(Player p) {
+        UUID id = p.getUniqueId();
+        if (bubbleActive.remove(id)) {
+            bubbleLast.remove(id);
+            setAir(p, p.getMaximumAir());
+        }
+    }
+
+    private void setAir(Player p, int air) {
+        settingAir = true;
+        try {
+            p.setRemainingAir(air);
+        } finally {
+            settingAir = false;
+        }
+    }
+
+    /** While the bubble bar is showing, stop Minecraft refilling your air on land (that would reset the bar). */
+    @EventHandler(ignoreCancelled = true)
+    public void onAirChange(EntityAirChangeEvent ev) {
+        if (settingAir || !(ev.getEntity() instanceof Player p) || !bubbleActive.contains(p.getUniqueId())) return;
+        if (p.isUnderWater()) return;
+        if (ev.getAmount() > p.getRemainingAir()) ev.setCancelled(true);
+    }
+
+    // ---- the text line
+
+    /**
+     * Compact text line next to the hunger bar, e.g.   1 Explosion ✔   2 Flame Bolt 9
+     *   name in your element's colour + ✔ = ready      grey name + number = seconds left
+     * Active timed abilities show ON (or how many Ice Shards are left). If you're holding a spear with
+     * Lunge, its cooldown is added at the end. Pushed right with leading spaces (action bars are centred).
      */
     private Component buildCooldownUi(Player p, Element e, long now) {
         Map<String, Long> cd = cooldowns.getOrDefault(p.getUniqueId(), Map.of());
         long[] flash = failFlash.get(p.getUniqueId());
-        int offset = Math.max(0, getConfig().getInt("cooldown-ui-offset", 24));
+        int offset = Math.max(0, getConfig().getInt("cooldown-ui-offset", 40));
 
         TextComponent.Builder b = Component.text();
         b.append(Component.text(" ".repeat(offset)));
-        b.append(Component.text(e.glyph() + " ", e.color()));
 
         List<Abilities.Ability> list = abilities.list(e);
         for (int i = 0; i < list.size(); i++) {
@@ -174,22 +266,33 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             boolean ready = remain == 0L;
             boolean flashing = flash != null && flash[0] == i + 1 && now < flash[1];
 
-            double done = ready ? 1.0 : 1.0 - remain / (ab.cooldownSeconds() * 1000.0);
-            String pie = ready ? "\u25CF" : done < 0.25 ? "\u25CB" : done < 0.5 ? "\u25D4" : done < 0.75 ? "\u25D1" : "\u25D5";
+            b.append(Component.text((i + 1) + " ", flashing ? NamedTextColor.RED : NamedTextColor.DARK_GRAY));
+            b.append(Component.text(ab.name(), ready ? e.color() : NamedTextColor.GRAY));
 
-            TextColor keyColor = flashing ? NamedTextColor.RED : (ready ? NamedTextColor.WHITE : NamedTextColor.DARK_GRAY);
-            b.append(Component.text(String.valueOf(i + 1), keyColor));
-            b.append(ready ? Component.text(pie, e.color(), TextDecoration.BOLD) : Component.text(pie, e.color()));
-            if (!ready) {
-                b.append(Component.text(" " + (int) Math.ceil(remain / 1000.0), NamedTextColor.DARK_GRAY));
+            String active = modes.activeLabel(p, ab.name());
+            if (active != null) {
+                b.append(Component.text(" " + active, e.color(), TextDecoration.BOLD));
+            } else if (ready) {
+                b.append(Component.text(" \u2714", NamedTextColor.GREEN));
+            } else {
+                b.append(Component.text(" " + (int) Math.ceil(remain / 1000.0), NamedTextColor.WHITE));
             }
-            if (i < list.size() - 1) b.append(Component.text("  "));
+            if (i < list.size() - 1) b.append(Component.text("   "));
+        }
+
+        Integer lungeLeft = lunge.secondsLeft(p);
+        if (lungeLeft != null) {
+            b.append(Component.text("   "));
+            b.append(Component.text("Lunge", lungeLeft == 0 ? NamedTextColor.WHITE : NamedTextColor.GRAY));
+            b.append(lungeLeft == 0
+                    ? Component.text(" \u2714", NamedTextColor.GREEN)
+                    : Component.text(" " + lungeLeft, NamedTextColor.WHITE));
         }
         return b.build();
     }
 
     /** Shows a short message on the action bar and keeps the cooldown UI from overwriting it for 1.5s. */
-    private void say(Player p, Component message) {
+    void say(Player p, Component message) {
         p.sendActionBar(message);
         holdUntil.put(p.getUniqueId(), System.currentTimeMillis() + 1500L);
         lastUi.remove(p.getUniqueId());
@@ -198,7 +301,43 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     @Override
     public void onDisable() {
         // anyone mid-roll gets their element right now so nothing is lost
-        for (Player p : getServer().getOnlinePlayers()) finishRollNow(p);
+        for (Player p : getServer().getOnlinePlayers()) {
+            finishRollNow(p);
+            releaseBubbles(p);
+        }
+    }
+
+    // ------------------------------------------------------------ TRUE DAMAGE
+
+    /** Called by Abilities just before it damages `victim`, so onAbilityDamage knows to strip the reductions. */
+    void markTrueDamage(UUID victim, boolean breakShield) {
+        trueTarget = victim;
+        trueShield = breakShield;
+    }
+
+    void clearTrueDamage() {
+        trueTarget = null;
+        trueShield = false;
+    }
+
+    /**
+     * Ability damage ignores armor, Protection-type enchantments and the Resistance effect (and a raised shield,
+     * for Quake). This runs for the one hit the plugin is applying and zeroes those reductions.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @SuppressWarnings("deprecation")
+    public void onAbilityDamage(EntityDamageEvent ev) {
+        UUID target = trueTarget;
+        if (target == null || !ev.getEntity().getUniqueId().equals(target)) return;
+        zeroModifier(ev, EntityDamageEvent.DamageModifier.ARMOR);
+        zeroModifier(ev, EntityDamageEvent.DamageModifier.MAGIC);       // enchantments (Protection etc.)
+        zeroModifier(ev, EntityDamageEvent.DamageModifier.RESISTANCE);
+        if (trueShield) zeroModifier(ev, EntityDamageEvent.DamageModifier.BLOCKING);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void zeroModifier(EntityDamageEvent ev, EntityDamageEvent.DamageModifier modifier) {
+        if (ev.isApplicable(modifier)) ev.setDamage(modifier, 0);
     }
 
     public Abilities abilities() {
@@ -473,6 +612,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     @EventHandler
     public void onQuit(PlayerQuitEvent ev) {
         finishRollNow(ev.getPlayer());
+        releaseBubbles(ev.getPlayer());
         UUID id = ev.getPlayer().getUniqueId();
         cooldowns.remove(id);
         lastReroll.remove(id);
@@ -502,7 +642,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
                 && ev.getEntity() instanceof LivingEntity target
                 && !target.equals(p)
                 && !(target instanceof Player other && isTrusted(p, other))
-                && ThreadLocalRandom.current().nextDouble() < getConfig().getDouble("ignite-chance", 0.30)) {
+                && ThreadLocalRandom.current().nextDouble() < getConfig().getDouble("ignite-chance", 0.15)) {
             target.setFireTicks(100);
         }
     }
@@ -564,6 +704,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     @EventHandler
     public void onSwing(PlayerAnimationEvent ev) {
         modes.swing(ev);
+        if (ev.getAnimationType() == org.bukkit.event.player.PlayerAnimationType.ARM_SWING) lunge.onSwing(ev.getPlayer());
     }
 
     // ------------------------------------------------------------- FROZEN PLAYERS
@@ -687,6 +828,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
                 else sender.sendMessage("Players only.");
             }
             case "halo" -> handleHalo(sender, args);
+            case "abilities" -> handleAbilitiesInfo(sender, args);
             default -> { }
         }
         return true;
@@ -768,6 +910,38 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         }
     }
 
+    /** /abilities <element>: anyone can read an element's passive and abilities. */
+    private void handleAbilitiesInfo(CommandSender sender, String[] args) {
+        StringBuilder names = new StringBuilder();
+        for (Element el : Element.values()) {
+            if (names.length() > 0) names.append(", ");
+            names.append(el.name().toLowerCase());
+        }
+
+        Element e = null;
+        if (args.length >= 1) {
+            e = Element.fromString(args[0]);
+            if (e == null) {
+                sender.sendMessage(Component.text("Unknown element. Try: " + names, NamedTextColor.RED));
+                return;
+            }
+        } else if (sender instanceof Player p) {
+            e = getElement(p);
+        }
+        if (e == null) {
+            sender.sendMessage(Component.text("Usage: /abilities <element>   (" + names + ")", NamedTextColor.GRAY));
+            return;
+        }
+
+        sender.sendMessage(Component.text("--- ", NamedTextColor.DARK_GRAY).append(e.display()).append(Component.text(" ---", NamedTextColor.DARK_GRAY)));
+        sender.sendMessage(Component.text("Passive: " + e.passive(), NamedTextColor.GRAY));
+        int i = 1;
+        for (Abilities.Ability ab : abilities.list(e)) {
+            sender.sendMessage(Component.text("[" + i + "] " + ab.name() + " (" + ab.cooldownSeconds() + "s) - " + ab.description(), NamedTextColor.GRAY));
+            i++;
+        }
+    }
+
     /** /halo list | /halo <id|default> [player]   (operators only) */
     private void handleHalo(CommandSender sender, String[] args) {
         if (!sender.hasPermission("elemental.admin")) {
@@ -839,6 +1013,10 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             return filter(List.of("1", "2", "3"), args[0]);
         } else if (name.equals("trust") && sender instanceof Player p) {
             return trust.tab(p, args);
+        } else if (name.equals("abilities") && args.length == 1) {
+            List<String> options = new ArrayList<>();
+            for (Element el : Element.values()) options.add(el.name().toLowerCase());
+            return filter(options, args[0]);
         } else if (name.equals("halo")) {
             if (!sender.hasPermission("elemental.admin")) return List.of();
             if (args.length == 1) {

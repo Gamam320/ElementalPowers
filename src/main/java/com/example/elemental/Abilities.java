@@ -108,9 +108,9 @@ public final class Abilities {
         ));
 
         table.put(Element.WIND, List.of(
-                new Ability("Dash", cd("Dash"), "Dash where you look and keep going until you hit something or sneak", this::dash),
-                new Ability("Wind Palm", cd("Wind Palm"), "Huge knockback in a 3 block radius (3.5 hearts)", this::windPalm),
-                new Ability("Cyclone", cd("Cyclone"), "Lift and pull in everything within 4 blocks (2 hearts)", this::cyclone)
+                new Ability("Dash", cd("Dash"), "Dash up to ~33 blocks where you look. Hold S (or sneak) to stop", this::dash),
+                new Ability("Wind Palm", cd("Wind Palm"), "Huge knockback in a 3 block radius (4.5 hearts)", this::windPalm),
+                new Ability("Cyclone", cd("Cyclone"), "Lift and pull in everything within 4 blocks (3 hearts)", this::cyclone)
         ));
 
         table.put(Element.WATER, List.of(
@@ -121,7 +121,7 @@ public final class Abilities {
         table.put(Element.EARTH, List.of(
                 new Ability("Photosynthesis", cd("Photosynthesis"), "Resistance III + Regeneration III for 4 seconds", this::photosynthesis),
                 new Ability("Grapple", cd("Grapple"), "Pull the entity you look at straight to you (no momentum)", this::grapple),
-                new Ability("Quake", cd("Quake"), "Ground slam within 4 blocks (3 hearts, brief slow)", this::quake)
+                new Ability("Quake", cd("Quake"), "Ground slam within 4 blocks (3 hearts, brief slow). Disables shields and hits through them", this::quake)
         ));
 
         table.put(Element.DARK, List.of(
@@ -135,13 +135,13 @@ public final class Abilities {
         ));
 
         table.put(Element.ACID, List.of(
-                new Ability("Acid Burst", cd("Acid Burst"), "Poison II for 5s to everything within 5 blocks", this::acidBurst),
-                new Ability("Poison Cloud", cd("Poison Cloud"), "Acid beam that leaves a Poison II cloud for 7s where it lands", this::poisonCloud)
+                new Ability("Acid Burst", cd("Acid Burst"), "Poison III for 5s to everything within 5 blocks", this::acidBurst),
+                new Ability("Poison Cloud", cd("Poison Cloud"), "Acid beam that leaves a Poison III cloud for 7s where it lands", this::poisonCloud)
         ));
 
         table.put(Element.ICE, List.of(
                 new Ability("Freeze", cd("Freeze"), "Freeze everyone in a 3 block radius for 4 seconds", this::freeze),
-                new Ability("Ice Shards", cd("Ice Shards"), "Fire 3 ice shards: 1.5 hearts each + Slowness", this::iceShards)
+                new Ability("Ice Shards", cd("Ice Shards"), "Loads 3 shards: every left-click in the next 10s fires one (1.5 hearts + Slowness)", this::iceShards)
         ));
     }
 
@@ -312,7 +312,7 @@ public final class Abilities {
     // ------------------------------------------------------------------ WIND
 
     private static final double DASH_SPEED = 1.2;     // blocks per tick (24 blocks/second)
-    private static final int DASH_MAX_TICKS = 40;     // safety cap: 2 seconds (~48 blocks)
+    private static final int DASH_MAX_TICKS = 28;     // 28 x 1.2 = ~33 blocks
 
     /**
      * Dash keeps going in the direction you were looking until you hit something, sneak,
@@ -331,6 +331,12 @@ public final class Abilities {
             @Override
             public void run() {
                 if (!p.isOnline() || p.isDead() || ticks >= DASH_MAX_TICKS) {
+                    cancel();
+                    return;
+                }
+                // hold S (move backward) to brake: the dash ends and you stop dead
+                if (ticks > 1 && p.getCurrentInput().isBackward()) {
+                    p.setVelocity(new Vector(0, Math.min(p.getVelocity().getY(), 0.0), 0));
                     cancel();
                     return;
                 }
@@ -385,7 +391,7 @@ public final class Abilities {
                 push = p.getEyeLocation().getDirection().setY(0);
             }
             push.normalize().multiply(2.2).setY(0.6);
-            hit(p, le, 7.0);
+            hit(p, le, 9.0);
             le.setVelocity(push);
         }
         return true;
@@ -424,7 +430,7 @@ public final class Abilities {
             Vector pull = p.getLocation().toVector().subtract(le.getLocation().toVector()).setY(0);
             if (pull.lengthSquared() > 0.01) pull.normalize().multiply(0.4);
             pull.setY(0.9);
-            hit(p, le, 4.0);
+            hit(p, le, 6.0);
             le.setVelocity(pull);
         }
         return true;
@@ -716,7 +722,7 @@ public final class Abilities {
         });
 
         for (LivingEntity le : sphere(p, 4.0)) {
-            hit(p, le, 6.0);
+            hit(p, le, 6.0, true); // true = shatters shields first, then damages straight through
             Vector v = le.getVelocity();
             le.setVelocity(new Vector(v.getX(), 0.7, v.getZ()));
             le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 1));
@@ -862,7 +868,7 @@ public final class Abilities {
         });
 
         for (LivingEntity le : sphere(p, 5.0)) {
-            le.addPotionEffect(new PotionEffect(PotionEffectType.POISON, 100, 1)); // Poison II for 5s
+            le.addPotionEffect(new PotionEffect(PotionEffectType.POISON, 100, 2)); // Poison III for 5s
         }
         return true;
     }
@@ -880,7 +886,7 @@ public final class Abilities {
         return true;
     }
 
-    /** A lingering cloud: Poison II for as long as you stand in it, for 7 seconds. Skips you and anyone you trust. */
+    /** A lingering cloud: Poison III for as long as you stand in it, for 7 seconds. Skips you and anyone you trust. */
     private void spawnPoisonCloud(Player p, Location center) {
         Fx w = new Fx(p);
         World world = center.getWorld();
@@ -907,7 +913,7 @@ public final class Abilities {
                 if (t % 10 == 0) {
                     for (Entity e : world.getNearbyEntities(center, 3.0, 2.0, 3.0)) {
                         if (e instanceof LivingEntity le && valid(p, le)) {
-                            le.addPotionEffect(new PotionEffect(PotionEffectType.POISON, 60, 1)); // Poison II
+                            le.addPotionEffect(new PotionEffect(PotionEffectType.POISON, 60, 2)); // Poison III
                         }
                     }
                 }
@@ -918,23 +924,23 @@ public final class Abilities {
 
     // ------------------------------------------------------------------- ICE
 
-    /** Three ice shards in a tight fan, a few ticks apart. Each hit: 1.5 hearts + Slowness. */
+    /**
+     * Loads 3 ice shards. For the next 10 seconds every left-click fires one (see Modes.swing).
+     * Each hit: 1.5 hearts + Slowness.
+     */
     private boolean iceShards(Player p) {
         Fx w = new Fx(p);
-        w.playSound(p.getEyeLocation(), "block.glass.break", 0.8f, 1.6f);
-        Vector base = p.getEyeLocation().getDirection().normalize();
-        double[] yawOffsets = {0.0, -5.0, 5.0}; // degrees
-
-        for (int i = 0; i < yawOffsets.length; i++) {
-            Vector dir = base.clone().rotateAroundY(Math.toRadians(yawOffsets[i]));
-            new BukkitRunnable() {
-                @Override
-                public void run() {
-                    launchShard(p, dir);
-                }
-            }.runTaskLater(plugin, i * 3L);
-        }
+        Location c = p.getLocation().add(0, 1, 0);
+        plugin.modes().startShards(p);
+        w.playSound(c, "block.amethyst_cluster.break", 1.0f, 1.4f);
+        shockwave(p.getLocation().add(0, 0.3, 0), 2.0, 4, 20, l -> fade(w, l, 2, 0.08, ICE_WHITE, ICE_BLUE, 1.3f));
+        w.spawnParticle(Particle.SNOWFLAKE, c, 25, 0.6, 0.9, 0.6, 0.03);
         return true;
+    }
+
+    /** Fires one shard in the direction you're looking (called by Modes on each left-click while loaded). */
+    void fireShard(Player p) {
+        launchShard(p, p.getEyeLocation().getDirection());
     }
 
     private void launchShard(Player p, Vector direction) {
@@ -986,18 +992,38 @@ public final class Abilities {
     // --------------------------------------------------------------- HELPERS
 
     /**
-     * Ability damage. Uses the sonic-boom damage type (the Warden's attack), which bypasses armor,
-     * enchantments (Protection etc.) and the Resistance effect, so the same ability always does the same
-     * damage whatever the victim is wearing or enchanted with. Creative-mode players are still immune.
-     * The victim's hit-immunity timer is cleared first so a recent hit can't swallow the damage.
+     * Ability damage. Armor, enchantments (Protection etc.) and the Resistance effect are all ignored, so the same
+     * ability always does the same damage whatever the victim wears or is enchanted with: the damage type
+     * (sonic boom) skips armor, and the plugin's damage listener zeroes the enchantment and Resistance
+     * reductions for this one hit. Creative-mode players are still immune. The victim's hit-immunity timer is
+     * cleared first so a recent hit can't swallow the damage.
      */
     private void hit(Player caster, LivingEntity target, double amount) {
+        hit(caster, target, amount, false);
+    }
+
+    /** breakShield = true also disables a raised shield and lets the damage through it (Quake). */
+    private void hit(Player caster, LivingEntity target, double amount, boolean breakShield) {
+        if (breakShield) disableShield(target);
         DamageSource source = DamageSource.builder(DamageType.SONIC_BOOM)
                 .withCausingEntity(caster)
                 .withDirectEntity(caster)
                 .build();
         target.setNoDamageTicks(0);
-        target.damage(amount, source);
+        plugin.markTrueDamage(target.getUniqueId(), breakShield);
+        try {
+            target.damage(amount, source);
+        } finally {
+            plugin.clearTrueDamage();
+        }
+    }
+
+    /** Lowers a player's raised shield and puts it on cooldown for 5 seconds. */
+    private void disableShield(LivingEntity target) {
+        if (target instanceof Player victim && (victim.isBlocking() || victim.getInventory().contains(Material.SHIELD))) {
+            if (victim.isBlocking()) victim.clearActiveItem();
+            victim.setCooldown(Material.SHIELD, 100);
+        }
     }
 
     /**

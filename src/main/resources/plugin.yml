@@ -29,6 +29,10 @@ commands:
     usage: /a3
     aliases: [a3]
     permission: elemental.use
+  abilities:
+    description: List the passive and abilities of an element
+    usage: /abilities <element>
+    permission: elemental.use
   trust:
     description: Trust other players so your abilities never affect each other
     usage: /trust <request|accept|deny|remove|list> [player]

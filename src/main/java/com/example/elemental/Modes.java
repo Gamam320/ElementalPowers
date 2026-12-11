@@ -28,7 +28,16 @@ final class Modes {
     /** Bonus damage per stack above the first (0.5 = quarter of a heart). */
     static final double SOLAR_DAMAGE_PER_STACK = 0.5;
 
+    /** Ice Shards: how many shards you get, and how long you have to fire them. */
+    static final int SHARD_COUNT = 3;
+    static final long SHARDS_MS = 10_000L;
+    /** Minimum gap between shots so one click can't fire two. */
+    static final long SHARD_DEBOUNCE_MS = 150L;
+
     private final ElementalPowers plugin;
+    private final Map<UUID, Integer> shardCharges = new HashMap<>();
+    private final Map<UUID, Long> shardsUntil = new HashMap<>();
+    private final Map<UUID, Long> lastShard = new HashMap<>();
     private final Map<UUID, Long> lifeStealUntil = new HashMap<>();
     private final Map<UUID, Long> solarUntil = new HashMap<>();
     private final Map<UUID, Integer> solarStacks = new HashMap<>();
@@ -51,12 +60,43 @@ final class Modes {
         plugin.halos().pulse(p, SOLAR_MS);
     }
 
+    /** Ice: loads 3 shards; each left-click fires one. */
+    void startShards(Player p) {
+        UUID id = p.getUniqueId();
+        shardCharges.put(id, SHARD_COUNT);
+        shardsUntil.put(id, System.currentTimeMillis() + SHARDS_MS);
+        plugin.halos().pulse(p, SHARDS_MS);
+    }
+
+    /** Shards you can still fire (0 if none or they've expired). */
+    int shardsLeft(Player p) {
+        UUID id = p.getUniqueId();
+        if (System.currentTimeMillis() > shardsUntil.getOrDefault(id, 0L)) {
+            shardCharges.remove(id);
+            return 0;
+        }
+        return shardCharges.getOrDefault(id, 0);
+    }
+
     boolean lifeStealActive(Player p) {
         return System.currentTimeMillis() < lifeStealUntil.getOrDefault(p.getUniqueId(), 0L);
     }
 
     boolean solarActive(Player p) {
         return System.currentTimeMillis() < solarUntil.getOrDefault(p.getUniqueId(), 0L);
+    }
+
+    /** Short text for the cooldown display while a timed ability is running (null if it isn't). */
+    String activeLabel(Player p, String abilityName) {
+        return switch (abilityName) {
+            case "Ice Shards" -> {
+                int left = shardsLeft(p);
+                yield left > 0 ? "x" + left : null;
+            }
+            case "Life Steal" -> lifeStealActive(p) ? "ON" : null;
+            case "Solar" -> solarActive(p) ? "ON" : null;
+            default -> null;
+        };
     }
 
     /** Current chain length (0 if the chain has gone cold). */
@@ -71,6 +111,9 @@ final class Modes {
         solarUntil.remove(id);
         solarStacks.remove(id);
         solarLastHit.remove(id);
+        shardCharges.remove(id);
+        shardsUntil.remove(id);
+        lastShard.remove(id);
     }
 
     private static boolean isMelee(EntityDamageByEntityEvent ev) {
@@ -112,10 +155,23 @@ final class Modes {
         plugin.abilities().lifeStealImpact(p, target);
     }
 
-    /** Every arm swing while Solar is on leaves light behind. */
+    /** Every left-click: Solar leaves light behind, and Ice Shards fires one shard. */
     void swing(PlayerAnimationEvent ev) {
         if (ev.getAnimationType() != PlayerAnimationType.ARM_SWING) return;
         Player p = ev.getPlayer();
+        if (plugin.abilities().isFrozen(p)) return;
+
         if (solarActive(p)) plugin.abilities().solarSwing(p, solarStacksNow(p));
+
+        int left = shardsLeft(p);
+        if (left > 0) {
+            UUID id = p.getUniqueId();
+            long now = System.currentTimeMillis();
+            if (now - lastShard.getOrDefault(id, 0L) < SHARD_DEBOUNCE_MS) return;
+            lastShard.put(id, now);
+            if (left - 1 <= 0) shardCharges.remove(id);
+            else shardCharges.put(id, left - 1);
+            plugin.abilities().fireShard(p);
+        }
     }
 }
