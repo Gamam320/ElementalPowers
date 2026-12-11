@@ -15,23 +15,28 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.util.List;
 
 /**
- * The Elemental Core: an expensive craftable item. Right-click it to reroll your element
- * (you always land on a different element than the one you have).
+ * Two items:
  *
- * Recipe (shaped):
- *   Diamond Block   Netherite Ingot   Diamond Block
- *   Heart of Sea    Nether Star       Totem of Undying
- *   Diamond Block   Netherite Ingot   Diamond Block
+ *  - Elemental Core: expensive to craft. Right-click to reroll your element (always a different, non-mythic one).
+ *    Recipe (shaped):
+ *      Diamond Block   Netherite Ingot   Diamond Block
+ *      Heart of Sea    Nether Star       Totem of Undying
+ *      Diamond Block   Netherite Ingot   Diamond Block
+ *
+ *  - Gold Core: MYTHIC. Cannot be crafted. An operator gives it out with /element givegold.
+ *    Right-click to become the mythic Gold element.
  */
 public final class ElementCore {
 
     private final JavaPlugin plugin;
     private final NamespacedKey itemKey;
+    private final NamespacedKey goldKey;
     private final NamespacedKey recipeKey;
 
     public ElementCore(JavaPlugin plugin) {
         this.plugin = plugin;
         this.itemKey = new NamespacedKey(plugin, "element_core");
+        this.goldKey = new NamespacedKey(plugin, "gold_core");
         this.recipeKey = new NamespacedKey(plugin, "element_core_recipe");
     }
 
@@ -39,31 +44,33 @@ public final class ElementCore {
         return recipeKey;
     }
 
+    private static Component plain(String text, NamedTextColor color) {
+        return Component.text(text, color).decoration(TextDecoration.ITALIC, false);
+    }
+
+    // ------------------------------------------------------------ Elemental Core
+
     public ItemStack create(int amount) {
         ItemStack item = new ItemStack(Material.ECHO_SHARD, amount);
         ItemMeta meta = item.getItemMeta();
         meta.displayName(Component.text("Elemental Core", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD)
                 .decoration(TextDecoration.ITALIC, false));
-        // one coloured line listing every element
+
+        // one coloured line listing every element that can come up (mythic ones stay secret)
         TextComponent.Builder elements = Component.text();
-        Element[] all = Element.values();
-        for (int i = 0; i < all.length; i++) {
-            elements.append(Component.text(all[i].displayName() + (i < all.length - 1 ? "  " : ""), all[i].color()));
+        Element[] rollable = Element.rollable();
+        for (int i = 0; i < rollable.length; i++) {
+            elements.append(Component.text(rollable[i].displayName() + (i < rollable.length - 1 ? "  " : ""), rollable[i].color()));
         }
         meta.lore(List.of(
-                Component.text("A crystallised shard of raw elemental power.", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+                plain("A crystallised shard of raw elemental power.", NamedTextColor.GRAY),
                 Component.text(" "),
-                Component.text("Right-click to reroll your element.", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
-                Component.text("You always land on a different one.", NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false),
+                plain("Right-click to reroll your element.", NamedTextColor.GRAY),
+                plain("You always land on a different one.", NamedTextColor.DARK_GRAY),
                 Component.text(" "),
                 elements.build().decoration(TextDecoration.ITALIC, false)
         ));
-        // Optional custom texture: set core-item-model in config.yml (see the resource pack guide)
-        String model = plugin.getConfig().getString("core-item-model", "");
-        if (model != null && !model.isBlank()) {
-            NamespacedKey key = NamespacedKey.fromString(model.trim());
-            if (key != null) meta.setItemModel(key);
-        }
+        applyModel(meta, "core-item-model");
         meta.setEnchantmentGlintOverride(true);
         meta.getPersistentDataContainer().set(itemKey, PersistentDataType.BYTE, (byte) 1);
         item.setItemMeta(meta);
@@ -76,6 +83,45 @@ public final class ElementCore {
                 && item.hasItemMeta()
                 && item.getItemMeta().getPersistentDataContainer().has(itemKey, PersistentDataType.BYTE);
     }
+
+    // ------------------------------------------------------------ Gold Core (mythic)
+
+    public ItemStack createGold(int amount) {
+        ItemStack item = new ItemStack(Material.GOLD_INGOT, amount);
+        ItemMeta meta = item.getItemMeta();
+        meta.displayName(Component.text("Gold Core", NamedTextColor.GOLD, TextDecoration.BOLD)
+                .decoration(TextDecoration.ITALIC, false));
+        meta.lore(List.of(
+                plain("MYTHIC", NamedTextColor.GOLD),
+                Component.text(" "),
+                plain("Right-click to ascend and become Gold.", NamedTextColor.GRAY),
+                plain("Gold can't be rolled or rerolled; only this", NamedTextColor.DARK_GRAY),
+                plain("core can grant it, and only an operator can give it.", NamedTextColor.DARK_GRAY)
+        ));
+        applyModel(meta, "gold-core-item-model");
+        meta.setEnchantmentGlintOverride(true);
+        meta.getPersistentDataContainer().set(goldKey, PersistentDataType.BYTE, (byte) 1);
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    public boolean isGoldCore(ItemStack item) {
+        return item != null
+                && item.getType() == Material.GOLD_INGOT
+                && item.hasItemMeta()
+                && item.getItemMeta().getPersistentDataContainer().has(goldKey, PersistentDataType.BYTE);
+    }
+
+    /** Optional custom texture: see the resource pack guide. Blank = the normal item texture. */
+    private void applyModel(ItemMeta meta, String configKey) {
+        String model = plugin.getConfig().getString(configKey, "");
+        if (model != null && !model.isBlank()) {
+            NamespacedKey key = NamespacedKey.fromString(model.trim());
+            if (key != null) meta.setItemModel(key);
+        }
+    }
+
+    // ------------------------------------------------------------ recipe (Elemental Core only)
 
     public void registerRecipe() {
         plugin.getServer().removeRecipe(recipeKey); // safe on /reload

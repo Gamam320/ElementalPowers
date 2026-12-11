@@ -1,4 +1,5 @@
 # Give every player a random element the first time they join (or whenever they have none).
+# (Gold is mythic: it is never given this way. See "Gold Core" in the README.)
 random-element-on-join: true
 
 # F = ability 1, Shift+F = ability 2 (replaces the offhand-swap key for players with an element).
@@ -8,58 +9,77 @@ hotkeys: true
 # Fire passive: chance (0.0 - 1.0) to set an entity on fire when you hit it.
 ignite-chance: 0.15
 
-# ---- Halo (the always-on effect floating above your head) ----
+# ---- Halo (the always-on ring floating above your head) ----
 # How far above your eyes the halo floats.
 halo-height: 0.62
 # false = you can't see your own ability particles (explosions, beams...), only other players can.
 # The halo is always visible to you either way.
 show-own-ability-particles: false
 
-# ---- Cooldown display ----
-# Text line on the action bar: "1 Explosion ✔   2 Flame Bolt 9" (name + tick = ready, number = seconds left).
-cooldown-ui: true
-# Leading spaces used to push the text right, towards the hunger bar.
-# Raise it to move the text further right, lower it to move it back to the centre.
-cooldown-ui-offset: 40
-# The air-bubble row above the food bar fills up as your slowest cooldown recovers (survival/adventure only).
-cooldown-bubbles: true
+# ---- Energy ----
+# Abilities spend energy instead of using long cooldowns. The bar is a row of bubbles in your element's colour.
+energy:
+  max-bubbles: 10
+  # One bubble comes back every this many seconds.
+  seconds-per-bubble: 8
+  # Cost of each ability in bubbles. By default it's the bar split by how many abilities the element has,
+  # rounded up (2 abilities = 5 bubbles each, 3 abilities = 4 each). To set one yourself, uncomment and edit:
+  costs: {}
+  #  explosion: 5
+  #  dash: 4
+
+# Show the energy display on the action bar, and how far to push it right toward the hunger bar
+# (number of leading spaces: raise to move right, lower to move toward the centre).
+energy-ui: true
+energy-ui-offset: 40
+
+# "text" = plain symbols (works for everyone). "custom" = your own bubble textures from the resource pack
+# (each element has full / partial / empty bubbles). Only switch to "custom" once the pack is installed,
+# or players without it will see empty boxes.
+energy-bubble-style: text
+
+# ---- Rarity ----
+# Chance weights when an element is rolled (join, Elemental Core). Default is 1 for every element.
+# Lightning defaults to 0.25: about a quarter as likely as any single other element (roughly 3% overall).
+# Mythic Gold is never rolled. Set a weight to 0 to remove an element from the rolls.
+element-weights:
+  lightning: 0.25
+
+# ---- Repeat delay (seconds) ----
+# The short wait before you can use the SAME ability again in a row. No ability can go below the minimum.
+min-cooldown-seconds: 5
+cooldowns:
+  explosion: 5
+  flame_bolt: 5
+  dash: 5
+  wind_palm: 5
+  cyclone: 5
+  water_jet: 5
+  tidal_wave: 5
+  photosynthesis: 5
+  grapple: 5
+  quake: 5
+  void: 5
+  life_steal: 5
+  flare: 5
+  solar: 5
+  acid_burst: 5
+  poison_cloud: 5
+  freeze: 5
+  ice_shards: 5
+  lightning_strike: 5
+  chain_lightning: 5
+  static_burst: 5
+  midas_touch: 5
+  gilded_barrier: 5
+  golden_nova: 5
 
 # ---- Spear Lunge cooldown (seconds) ----
 lunge-cooldown-seconds: 20
 
-# ---- Elemental Core texture ----
-# Leave empty to use the normal echo shard texture. After you've added the resource pack (see the guide),
-# set this to: elementalpowers:elemental_core
+# ---- Core textures ----
+# Leave empty to use the normal item textures. After you've added the resource pack (see the guide), set:
+#   core-item-model: "elementalpowers:elemental_core"
+#   gold-core-item-model: "elementalpowers:gold_core"
 core-item-model: ""
-
-
-# ---- Cooldowns (seconds) ----
-# No ability can have a cooldown shorter than this, whatever is set below.
-min-cooldown-seconds: 15
-cooldowns:
-  # Fire
-  explosion: 15
-  flame_bolt: 15
-  # Wind
-  dash: 15
-  wind_palm: 15
-  cyclone: 15
-  # Water
-  water_jet: 15
-  tidal_wave: 15
-  # Earth
-  photosynthesis: 15
-  grapple: 15
-  quake: 15
-  # Dark
-  void: 15
-  life_steal: 15
-  # Light
-  flare: 15
-  solar: 15
-  # Acid
-  acid_burst: 15
-  poison_cloud: 15
-  # Ice
-  freeze: 15
-  ice_shards: 15
+gold-core-item-model: ""

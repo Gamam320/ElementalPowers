@@ -36,6 +36,8 @@ public final class Halos {
         registerDefault(Element.LIGHT, new LightHalo());
         registerDefault(Element.ACID, new AcidHalo());
         registerDefault(Element.ICE, new IceHalo());
+        registerDefault(Element.LIGHTNING, new LightningHalo());
+        registerDefault(Element.GOLD, new GoldHalo());
     }
 
     /** Make a halo available in /halo. */

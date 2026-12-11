@@ -49,10 +49,18 @@ import java.util.function.Predicate;
  */
 public final class Abilities {
 
-    /** Default cooldown for every ability. Each one can be changed in config.yml under "cooldowns:". */
-    public static final int DEFAULT_COOLDOWN_SECONDS = 15;
+    /** Default delay before the same ability can be used again. Changeable in config.yml under "cooldowns:". */
+    public static final int DEFAULT_COOLDOWN_SECONDS = 5;
 
-    public record Ability(String name, int cooldownSeconds, String description, Predicate<Player> action) {}
+    /**
+     * cooldownSeconds = the delay before you can use the SAME ability again (min 5s).
+     * cost = energy bubbles the ability uses (see the energy section of config.yml).
+     */
+    public record Ability(String name, int cooldownSeconds, String description, Predicate<Player> action, double cost) {
+        Ability(String name, int cooldownSeconds, String description, Predicate<Player> action) {
+            this(name, cooldownSeconds, description, action, 0);
+        }
+    }
 
     // ------------------------------------------------------------ COLOUR PALETTE
     static final Color FIRE_YELLOW = Color.fromRGB(255, 225, 70);
@@ -89,6 +97,14 @@ public final class Abilities {
     static final Color ICE_WHITE   = Color.fromRGB(235, 250, 255);
     static final Color ICE_BLUE    = Color.fromRGB(140, 215, 255);
     static final Color ICE_DEEP    = Color.fromRGB(80, 160, 230);
+
+    static final Color LIGHTNING_WHITE  = Color.fromRGB(255, 255, 255);
+    static final Color LIGHTNING_YELLOW = Color.fromRGB(255, 240, 60);
+    static final Color LIGHTNING_BLUE   = Color.fromRGB(90, 180, 255);
+
+    static final Color GOLD_BRIGHT = Color.fromRGB(255, 200, 40);
+    static final Color GOLD_PALE   = Color.fromRGB(255, 235, 120);
+    static final Color GOLD_DEEP   = Color.fromRGB(200, 140, 10);
 
     private final ElementalPowers plugin;
     private final Map<Element, List<Ability>> table = new EnumMap<>(Element.class);
@@ -143,6 +159,32 @@ public final class Abilities {
                 new Ability("Freeze", cd("Freeze"), "Freeze everyone in a 3 block radius for 4 seconds", this::freeze),
                 new Ability("Ice Shards", cd("Ice Shards"), "Loads 3 shards: every left-click in the next 10s fires one (1.5 hearts + Slowness)", this::iceShards)
         ));
+
+        table.put(Element.LIGHTNING, List.of(
+                new Ability("Lightning Strike", cd("Lightning Strike"), "Call lightning down where you look (5 hearts in a 3 block area)", this::lightningStrike),
+                new Ability("Chain Lightning", cd("Chain Lightning"), "Zap what you look at; it jumps to up to 3 more nearby targets (3 hearts each)", this::chainLightning),
+                new Ability("Static Burst", cd("Static Burst"), "Shock everything within 4 blocks (3 hearts + Slowness)", this::staticBurst)
+        ));
+
+        table.put(Element.GOLD, List.of(
+                new Ability("Midas Touch", cd("Midas Touch"), "Beam that gilds its target: 4 hearts + heavy Slowness and Weakness", this::midasTouch),
+                new Ability("Gilded Barrier", cd("Gilded Barrier"), "8 absorption hearts + Resistance II for 6s", this::gildedBarrier),
+                new Ability("Golden Nova", cd("Golden Nova"), "Golden shockwave within 5 blocks (4 hearts + knockback)", this::goldenNova)
+        ));
+
+        // Energy cost per ability: the energy bar (10 bubbles) split by how many abilities the element has, rounded up,
+        // unless config.yml sets energy.costs.<ability> explicitly.
+        double bar = Math.max(1, plugin.getConfig().getInt("energy.max-bubbles", 10));
+        for (Element e : Element.values()) {
+            List<Ability> base = table.get(e);
+            List<Ability> priced = new ArrayList<>();
+            for (Ability a : base) {
+                double fallback = Math.ceil(bar / base.size());
+                double cost = plugin.getConfig().getDouble("energy.costs." + a.name().toLowerCase().replace(' ', '_'), fallback);
+                priced.add(new Ability(a.name(), a.cooldownSeconds(), a.description(), a.action(), cost));
+            }
+            table.put(e, List.copyOf(priced));
+        }
     }
 
     /**
@@ -184,6 +226,8 @@ public final class Abilities {
             case LIGHT -> new Color[]{LIGHT_GOLD, LIGHT_WHITE};
             case ACID -> new Color[]{ACID_LIME, ACID_GREEN};
             case ICE -> new Color[]{ICE_WHITE, ICE_BLUE};
+            case LIGHTNING -> new Color[]{LIGHTNING_YELLOW, LIGHTNING_BLUE};
+            case GOLD -> new Color[]{GOLD_BRIGHT, GOLD_DEEP};
         };
     }
 
@@ -258,6 +302,11 @@ public final class Abilities {
             case ICE -> {
                 w.spawnParticle(Particle.SNOWFLAKE, c, 25, 0.5, 0.7, 0.5, 0.03);
                 w.spawnParticle(Particle.BLOCK, c, 8, 0.5, 0.7, 0.5, 0, Material.BLUE_ICE.createBlockData());
+            }
+            case LIGHTNING -> w.spawnParticle(Particle.ELECTRIC_SPARK, c, 30, 0.6, 0.8, 0.6, 0.3);
+            case GOLD -> {
+                w.spawnParticle(Particle.BLOCK, c, 14, 0.5, 0.7, 0.5, 0, Material.GOLD_BLOCK.createBlockData());
+                w.spawnParticle(Particle.END_ROD, c, 8, 0.5, 0.7, 0.5, 0.05);
             }
         }
     }
@@ -987,6 +1036,165 @@ public final class Abilities {
         w.playSound(at, "block.glass.break", 0.9f, 1.4f);
         hit(p, target, 3.0); // 1.5 hearts
         target.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 60, 1));
+    }
+
+    // -------------------------------------------------------------- LIGHTNING
+
+    private boolean lightningStrike(Player p) {
+        Fx w = new Fx(p);
+        BeamResult r = trace(p, 35, 0.0, (c, s) -> {
+            if (Math.random() < 0.3) w.spawnParticle(Particle.ELECTRIC_SPARK, c, 1, 0.08, 0.08, 0.08, 0.0);
+        });
+        Location at = r.entity() != null ? r.entity().getLocation() : r.end().clone();
+        World world = at.getWorld();
+
+        world.strikeLightningEffect(at); // the flash and thunder only: no fire, no vanilla damage
+        w.spawnParticle(Particle.ELECTRIC_SPARK, at.clone().add(0, 1, 0), 60, 1.2, 1.0, 1.2, 0.3);
+        fade(w, at.clone().add(0, 0.5, 0), 40, 1.2, LIGHTNING_WHITE, LIGHTNING_YELLOW, 1.4f);
+
+        for (Entity e : world.getNearbyEntities(at, 3.0, 3.0, 3.0)) {
+            if (e instanceof LivingEntity le && valid(p, le)) {
+                hit(p, le, 10.0);
+                le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 30, 2));
+            }
+        }
+        return true;
+    }
+
+    private boolean chainLightning(Player p) {
+        Fx w = new Fx(p);
+        BeamResult r = trace(p, 25, 0.0, (c, s) -> {
+            if (Math.random() < 0.25) w.spawnParticle(Particle.ELECTRIC_SPARK, c, 1, 0.08, 0.08, 0.08, 0.0);
+        });
+        LivingEntity first = r.entity();
+        if (first == null) return false; // nothing to zap
+
+        List<LivingEntity> chain = new ArrayList<>();
+        chain.add(first);
+        LivingEntity current = first;
+        for (int i = 0; i < 3; i++) {
+            LivingEntity next = nearestTarget(p, current, 6.0, chain);
+            if (next == null) break;
+            chain.add(next);
+            current = next;
+        }
+
+        Location source = p.getEyeLocation().add(p.getEyeLocation().getDirection().multiply(0.6));
+        for (int i = 0; i < chain.size(); i++) {
+            LivingEntity target = chain.get(i);
+            Location from = (i == 0) ? source.clone() : center(chain.get(i - 1));
+            new BukkitRunnable() {
+                @Override
+                public void run() {
+                    if (!target.isValid()) return;
+                    Location to = center(target);
+                    drawArc(w, from, to);
+                    w.spawnParticle(Particle.ELECTRIC_SPARK, to, 20, 0.3, 0.5, 0.3, 0.2);
+                    w.playSound(to, "entity.lightning_bolt.impact", 0.7f, 1.8f);
+                    hit(p, target, 6.0);
+                }
+            }.runTaskLater(plugin, i * 3L);
+        }
+        return true;
+    }
+
+    private LivingEntity nearestTarget(Player p, LivingEntity from, double radius, List<LivingEntity> exclude) {
+        LivingEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (Entity e : from.getWorld().getNearbyEntities(from.getLocation(), radius, radius, radius)) {
+            if (e instanceof LivingEntity le && valid(p, le) && !exclude.contains(le)) {
+                double d = le.getLocation().distanceSquared(from.getLocation());
+                if (d < bestDistance) {
+                    bestDistance = d;
+                    best = le;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** A jagged bolt of sparks between two points. */
+    private void drawArc(Fx w, Location a, Location b) {
+        Vector v = b.toVector().subtract(a.toVector());
+        double len = v.length();
+        if (len < 0.1) return;
+        Vector step = v.clone().multiply(0.4 / len);
+        Location cur = a.clone();
+        for (double d = 0; d < len; d += 0.4) {
+            Location j = cur.clone().add((Math.random() - 0.5) * 0.35, (Math.random() - 0.5) * 0.35, (Math.random() - 0.5) * 0.35);
+            w.spawnParticle(Particle.ELECTRIC_SPARK, j, 1, 0, 0, 0, 0);
+            dust(w, j, 1, 0, Math.random() < 0.5 ? LIGHTNING_WHITE : LIGHTNING_YELLOW, 1.0f);
+            cur.add(step);
+        }
+    }
+
+    private boolean staticBurst(Player p) {
+        Fx w = new Fx(p);
+        Location c = p.getLocation().add(0, 1, 0);
+        w.playSound(c, "entity.lightning_bolt.thunder", 0.8f, 1.8f);
+        w.spawnParticle(Particle.ELECTRIC_SPARK, c, 120, 2.0, 1.0, 2.0, 0.4);
+        shockwave(p.getLocation().add(0, 0.3, 0), 4.0, 5, 32, l -> {
+            fade(w, l, 2, 0.1, LIGHTNING_WHITE, LIGHTNING_YELLOW, 1.4f);
+            w.spawnParticle(Particle.ELECTRIC_SPARK, l, 2, 0.1, 0.3, 0.1, 0.2);
+        });
+        for (LivingEntity le : sphere(p, 4.0)) {
+            hit(p, le, 6.0);
+            le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 1));
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ GOLD
+
+    private boolean midasTouch(Player p) {
+        Fx w = new Fx(p);
+        BlockData goldBlock = Material.GOLD_BLOCK.createBlockData();
+        LivingEntity target = beam(p, 25, 0.25, (center, spiral) -> {
+            dust(w, spiral, 1, 0, Math.random() < 0.5 ? GOLD_BRIGHT : GOLD_PALE, 1.3f);
+            if (Math.random() < 0.2) w.spawnParticle(Particle.END_ROD, center, 1, 0.05, 0.05, 0.05, 0.0);
+        });
+        if (target == null) return false; // missed
+
+        Location hc = center(target);
+        w.spawnParticle(Particle.BLOCK, hc, 40, 0.4, 0.7, 0.4, 0, goldBlock);
+        fade(w, hc, 30, 0.5, GOLD_PALE, GOLD_DEEP, 1.5f);
+        w.playSound(hc, "entity.experience_orb.pickup", 1.0f, 0.6f);
+        hit(p, target, 8.0);
+        target.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 60, 4));
+        target.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 60, 1));
+        return true;
+    }
+
+    private boolean gildedBarrier(Player p) {
+        Fx w = new Fx(p);
+        Location c = p.getLocation().add(0, 1, 0);
+        p.setAbsorptionAmount(Math.max(p.getAbsorptionAmount(), 16.0)); // 8 absorption hearts
+        p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 120, 1));
+        w.playSound(c, "block.beacon.activate", 1.0f, 1.8f);
+        shockwave(p.getLocation().add(0, 0.3, 0), 2.5, 4, 20, l -> fade(w, l, 2, 0.08, GOLD_PALE, GOLD_DEEP, 1.4f));
+        w.spawnParticle(Particle.BLOCK, c, 30, 0.6, 0.9, 0.6, 0, Material.GOLD_BLOCK.createBlockData());
+        return true;
+    }
+
+    private boolean goldenNova(Player p) {
+        Fx w = new Fx(p);
+        Location c = p.getLocation().add(0, 1, 0);
+        w.playSound(c, "block.bell.use", 1.5f, 0.7f);
+        w.playSound(c, "entity.generic.explode", 0.6f, 1.6f);
+        w.spawnParticle(Particle.BLOCK, c, 100, 2.5, 1.0, 2.5, 0, Material.GOLD_BLOCK.createBlockData());
+        w.spawnParticle(Particle.END_ROD, c, 60, 2.5, 1.0, 2.5, 0.2);
+        shockwave(p.getLocation().add(0, 0.3, 0), 5.0, 6, 40, l -> {
+            fade(w, l, 2, 0.1, GOLD_PALE, GOLD_DEEP, 1.6f);
+            if (Math.random() < 0.3) w.spawnParticle(Particle.END_ROD, l, 1, 0.1, 0.3, 0.1, 0.02);
+        });
+        for (LivingEntity le : sphere(p, 5.0)) {
+            Vector push = le.getLocation().toVector().subtract(p.getLocation().toVector()).setY(0);
+            if (push.lengthSquared() < 0.0001) push = p.getEyeLocation().getDirection().setY(0);
+            push.normalize().multiply(1.4).setY(0.4);
+            hit(p, le, 8.0);
+            le.setVelocity(push);
+        }
+        return true;
     }
 
     // --------------------------------------------------------------- HELPERS
