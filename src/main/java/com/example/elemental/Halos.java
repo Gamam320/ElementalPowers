@@ -1,5 +1,6 @@
 package com.example.elemental;
 
+import org.bukkit.Color;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
 import org.bukkit.potion.PotionEffectType;
@@ -38,6 +39,14 @@ public final class Halos {
         registerDefault(Element.ICE, new IceHalo());
         registerDefault(Element.LIGHTNING, new LightningHalo());
         registerDefault(Element.GOLD, new GoldHalo());
+
+        // Special halos: not tied to an element. Only operators can give them out with /halo <id> [player].
+        register(new RingHalo("akayourstruly", "Aka Your Truly", 0.3,
+                Color.fromRGB(150, 60, 220), Color.fromRGB(255, 120, 200), Color.fromRGB(70, 130, 255), Color.fromRGB(255, 255, 255)));
+        register(new RingHalo("redblack", "Crimson Eclipse", 0.3,
+                Color.fromRGB(225, 20, 35), Color.fromRGB(25, 25, 30)));
+        register(new RingHalo("bluepink", "Cotton Candy", 0.3,
+                Color.fromRGB(70, 140, 255), Color.fromRGB(255, 130, 210)));
     }
 
     /** Make a halo available in /halo. */

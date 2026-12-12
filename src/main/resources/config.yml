@@ -31,7 +31,7 @@ energy:
 # Show the energy display on the action bar, and how far to push it right toward the hunger bar
 # (number of leading spaces: raise to move right, lower to move toward the centre).
 energy-ui: true
-energy-ui-offset: 40
+energy-ui-offset: 34
 
 # "text" = plain symbols (works for everyone). "custom" = your own bubble textures from the resource pack
 # (each element has full / partial / empty bubbles). Only switch to "custom" once the pack is installed,
@@ -83,3 +83,21 @@ lunge-cooldown-seconds: 20
 #   gold-core-item-model: "elementalpowers:gold_core"
 core-item-model: ""
 gold-core-item-model: ""
+
+# ---- Mythic weapons (op-only: /mythic give <weapon> [player]) ----
+mythic:
+  # Multiplier when the wielder has a matching element (more bolts, damage, duration).
+  boost: 1.5
+  # Energy (bubbles) each weapon use costs. Zephyr's lightning is free.
+  costs:
+    solis: 7
+    worldroot: 7
+    tidal_blade: 7
+    black_star_dagger: 4
+    radiance: 6
+  # Black Star Dagger and Radiance share these: total damage per hit and attacks per second.
+  # (A diamond sword is 7 damage at 1.6 speed. Changes apply to weapons given AFTER the change.)
+  dagger-damage: 4.0
+  dagger-attack-speed: 3.0
+  # Zephyr: minimum time between its lightning volleys.
+  zephyr-delay-ms: 1500

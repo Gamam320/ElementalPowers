@@ -33,6 +33,11 @@ commands:
     description: List the passive and abilities of an element
     usage: /abilities <element>
     permission: elemental.use
+  mythic:
+    description: "(OPs only) List or give the mythic weapons"
+    usage: /mythic <list|give> [weapon] [player]
+    permission: elemental.admin
+    permission-message: Only operators can use this command.
   trust:
     description: Trust other players so your abilities never affect each other
     usage: /trust <request|accept|deny|remove|list> [player]

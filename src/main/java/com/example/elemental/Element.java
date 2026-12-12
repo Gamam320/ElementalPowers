@@ -17,7 +17,7 @@ public enum Element {
     ICE("Ice", TextColor.color(0xB8E6FF), "\u2744", false, "Shift + right-click boots to give them Frost Walker"),
     LIGHTNING("Lightning", NamedTextColor.YELLOW, "\u26A1", false, "Conductor: immune to lightning, permanent Speed I"),
     /** MYTHIC: never rolled or rerolled. Only obtained with a Gold Core that an operator gives out. */
-    GOLD("Gold", NamedTextColor.GOLD, "\u2756", true, "Gilded Skin: extra absorption hearts that regenerate (up to 3)");
+    GOLD("Gold", NamedTextColor.GOLD, "\u2756", true, "Gilded Skin: extra absorption hearts that regenerate (up to 5)");
 
     private final String displayName;
     private final TextColor color;

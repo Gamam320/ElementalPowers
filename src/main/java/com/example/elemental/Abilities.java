@@ -167,9 +167,9 @@ public final class Abilities {
         ));
 
         table.put(Element.GOLD, List.of(
-                new Ability("Midas Touch", cd("Midas Touch"), "Beam that gilds its target: 4 hearts + heavy Slowness and Weakness", this::midasTouch),
-                new Ability("Gilded Barrier", cd("Gilded Barrier"), "8 absorption hearts + Resistance II for 6s", this::gildedBarrier),
-                new Ability("Golden Nova", cd("Golden Nova"), "Golden shockwave within 5 blocks (4 hearts + knockback)", this::goldenNova)
+                new Ability("Midas Touch", cd("Midas Touch"), "Beam that gilds its target: 5 hearts + heavy Slowness and Weakness II", this::midasTouch),
+                new Ability("Gilded Barrier", cd("Gilded Barrier"), "10 absorption hearts + Resistance III for 8s", this::gildedBarrier),
+                new Ability("Golden Nova", cd("Golden Nova"), "Golden shockwave within 6 blocks (6 hearts + big knockback)", this::goldenNova)
         ));
 
         // Energy cost per ability: the energy bar (10 bubbles) split by how many abilities the element has, rounded up,
@@ -180,6 +180,7 @@ public final class Abilities {
             List<Ability> priced = new ArrayList<>();
             for (Ability a : base) {
                 double fallback = Math.ceil(bar / base.size());
+                if (e == Element.GOLD) fallback = Math.max(1, Math.ceil(fallback * 0.75)); // mythic perk: cheaper
                 double cost = plugin.getConfig().getDouble("energy.costs." + a.name().toLowerCase().replace(' ', '_'), fallback);
                 priced.add(new Ability(a.name(), a.cooldownSeconds(), a.description(), a.action(), cost));
             }
@@ -1159,17 +1160,17 @@ public final class Abilities {
         w.spawnParticle(Particle.BLOCK, hc, 40, 0.4, 0.7, 0.4, 0, goldBlock);
         fade(w, hc, 30, 0.5, GOLD_PALE, GOLD_DEEP, 1.5f);
         w.playSound(hc, "entity.experience_orb.pickup", 1.0f, 0.6f);
-        hit(p, target, 8.0);
-        target.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 60, 4));
-        target.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 60, 1));
+        hit(p, target, 10.0);
+        target.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 80, 4));
+        target.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 80, 2));
         return true;
     }
 
     private boolean gildedBarrier(Player p) {
         Fx w = new Fx(p);
         Location c = p.getLocation().add(0, 1, 0);
-        p.setAbsorptionAmount(Math.max(p.getAbsorptionAmount(), 16.0)); // 8 absorption hearts
-        p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 120, 1));
+        p.setAbsorptionAmount(Math.max(p.getAbsorptionAmount(), 20.0)); // 10 absorption hearts
+        p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 160, 2));
         w.playSound(c, "block.beacon.activate", 1.0f, 1.8f);
         shockwave(p.getLocation().add(0, 0.3, 0), 2.5, 4, 20, l -> fade(w, l, 2, 0.08, GOLD_PALE, GOLD_DEEP, 1.4f));
         w.spawnParticle(Particle.BLOCK, c, 30, 0.6, 0.9, 0.6, 0, Material.GOLD_BLOCK.createBlockData());
@@ -1183,15 +1184,15 @@ public final class Abilities {
         w.playSound(c, "entity.generic.explode", 0.6f, 1.6f);
         w.spawnParticle(Particle.BLOCK, c, 100, 2.5, 1.0, 2.5, 0, Material.GOLD_BLOCK.createBlockData());
         w.spawnParticle(Particle.END_ROD, c, 60, 2.5, 1.0, 2.5, 0.2);
-        shockwave(p.getLocation().add(0, 0.3, 0), 5.0, 6, 40, l -> {
+        shockwave(p.getLocation().add(0, 0.3, 0), 6.0, 6, 44, l -> {
             fade(w, l, 2, 0.1, GOLD_PALE, GOLD_DEEP, 1.6f);
             if (Math.random() < 0.3) w.spawnParticle(Particle.END_ROD, l, 1, 0.1, 0.3, 0.1, 0.02);
         });
-        for (LivingEntity le : sphere(p, 5.0)) {
+        for (LivingEntity le : sphere(p, 6.0)) {
             Vector push = le.getLocation().toVector().subtract(p.getLocation().toVector()).setY(0);
             if (push.lengthSquared() < 0.0001) push = p.getEyeLocation().getDirection().setY(0);
-            push.normalize().multiply(1.4).setY(0.4);
-            hit(p, le, 8.0);
+            push.normalize().multiply(1.8).setY(0.5);
+            hit(p, le, 12.0);
             le.setVelocity(push);
         }
         return true;
@@ -1238,6 +1239,16 @@ public final class Abilities {
      * Who an ability may affect. Trusted players are never valid, so every ability (damage, knockback,
      * fire, freeze, pulls, beams) passes straight through them.
      */
+    /** Can an ability or mythic weapon affect this entity? (not you, not trusted players, not spectators...) */
+    boolean canAffect(Player caster, LivingEntity le) {
+        return valid(caster, le);
+    }
+
+    /** Damage for mythic weapons: the same armor/enchantment-ignoring damage as abilities. */
+    void weaponHit(Player caster, LivingEntity target, double amount, boolean breakShield) {
+        hit(caster, target, amount, breakShield);
+    }
+
     private boolean valid(Player caster, LivingEntity le) {
         if (le.equals(caster) || le.isDead() || le instanceof ArmorStand) return false;
         if (le instanceof Player other) {
