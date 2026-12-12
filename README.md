@@ -40,11 +40,11 @@ The bubbles can use your own textures: see "Custom bubble textures" below.
 | Acid | Immune to all negative potion effects | Acid Burst (Poison III), Poison Cloud (Poison III) |
 | Ice | Shift + right-click boots = Frost Walker II | Freeze, Ice Shards (loads 3, each left-click fires one) |
 | Lightning | Conductor: immune to lightning, permanent Speed I | Lightning Strike, Chain Lightning, Static Burst |
-| Gold (mythic) | Gilded Skin: absorption hearts that regenerate (up to 3) | Midas Touch, Gilded Barrier, Golden Nova |
+| Gold (mythic) | Gilded Skin: absorption hearts that regenerate (up to 5) | Midas Touch (5 hearts), Gilded Barrier (10 absorption hearts), Golden Nova (6 hearts); costs 3 energy each |
 
 ## Halos
 Everyone with an element has a halo above their head: a ring of evenly spaced, same-size particles in the element's colours
-(Water also sheds droplets). It doubles in density for a moment when you use an ability. Ops can swap it with `/halo <id>`.
+(Fire has flames on it, Water sheds droplets). It doubles in density for a moment when you use an ability. Only operators can change halos: `/halo <id> [player]`. Special halos (not tied to an element): `akayourstruly` (purple, pink, blue, white), `redblack`, `bluepink`.
 
 ### Adding a new halo
 1. Copy `FireHalo.java`, rename it, change `id()`, `displayName()` and the colours passed to `dustRing()`.
@@ -56,6 +56,9 @@ Everyone with an element has a halo above their head: a ring of evenly spaced, s
 - **Freeze** locks a player for 4 seconds: no moving, turning the camera, elytra, riptide, lunge, pearls, placing blocks or item use.
   The only thing a frozen player can do is eat.
 - **Particles:** you don't see your own ability particles (`show-own-ability-particles: true` to change that); everyone else does.
+
+## Resource pack
+`ElementalPack.zip` is your mythic weapon textures plus the cores and energy bubbles in ONE pack (a server can only send one).
 
 ## Retexturing the cores
 Both cores can use custom textures from a resource pack. `ElementalCore-ResourcePack.zip` has a placeholder for each:
@@ -70,3 +73,23 @@ The energy bubbles can be your own art, one set per element. `ElementalCore-Reso
 `assets/elementalpowers/textures/font/bubbles/` (`<element>_full.png`, `_partial.png`, `_empty.png`). Replace them, keep the file names,
 re-zip (with `pack.mcmeta` at the top), host the pack, then set `energy-bubble-style: custom` in `config.yml`. The default `text` style
 works without any pack. (Players need the pack to see custom bubbles. Draw in full colour: the game does not tint them.)
+
+## Mythic weapons (op-only: `/mythic list`, `/mythic give <weapon> [player]`)
+Each weapon is a normal item type carrying a tag, so the resource pack's texture for that item type is the weapon's look.
+They spend energy like abilities (a 5 second repeat delay applies too) and are BOOSTED (x1.5, `mythic.boost`) when the wielder has a matching element.
+
+| Weapon | Item | Boosted by | What it does |
+|---|---|---|---|
+| Zephyr | mace | Wind, Lightning | Every hit strikes the target with several lightning bolts (3, or 5 boosted). Comes with Density, Breach and Wind Burst. Free to use. |
+| Solis | diamond spear | Fire | Right-click: 7 energy. You're sent flying forward in a fiery lunge dealing 7 hearts to everything you pass through, ignoring shields. |
+| Worldroot | diamond axe | Acid, Earth | Right-click: 7 energy. For 10s you swing as fast as a sword, every hit poisons, and you gain 5 extra hearts. |
+| Tidal Blade | diamond sword | Water, Ice | Right-click: 7 energy. For 10s your hits cause drowning. While it's in your inventory you get Strength II in water or rain. Every hit also chills the target (ice passive). |
+| Black Star Dagger | iron sword | Dark | Invisible while it's in your inventory. Every hit inflicts wither. Light and fast. Shift + right-click: 4 energy, throw it and teleport to where it lands; if it hits someone they wither for 5s. |
+| Radiance | netherite sword | Light | Right-click a target: 6 energy. Channels a pillar of sunlight on it. Gain 2.5 extra hearts while it's sunny. Same light and fast stats as the dagger. |
+
+Numbers live in `config.yml` under `mythic:`. Dagger and Radiance use `dagger-damage` and `dagger-attack-speed`
+(changes apply to weapons given after the change).
+
+## Minecraft version
+This was built and checked against Paper 1.21.11 and Paper 26.3. A pack format of 97 means Minecraft 26.3 -
+run Paper 26.3 on Java 25 to match your client.
