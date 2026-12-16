@@ -90,7 +90,7 @@ public final class Halos {
     }
 
     /** Draws one frame of the player's halo. Does nothing while they're invisible, dead or spectating. */
-    public void render(Player p, Element element, String chosenId, double heightAboveEyes) {
+    public void render(Player p, Element element, String chosenId, double heightAboveEyes, boolean awakened) {
         if (p.isDead() || p.isInvisible() || p.getGameMode() == GameMode.SPECTATOR
                 || p.hasPotionEffect(PotionEffectType.INVISIBILITY)) return;
 
@@ -99,7 +99,7 @@ public final class Halos {
 
         boolean pulsing = System.currentTimeMillis() < pulseUntil.getOrDefault(p.getUniqueId(), 0L);
         HaloContext ctx = new HaloContext(p, new Fx(p, true),
-                p.getEyeLocation().add(0, heightAboveEyes, 0), p.getTicksLived(), pulsing);
+                p.getEyeLocation().add(0, heightAboveEyes, 0), p.getTicksLived(), pulsing, awakened);
         style.render(ctx);
     }
 }

@@ -8,6 +8,7 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerAnimationEvent;
 import org.bukkit.event.player.PlayerAnimationType;
+import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -22,11 +23,12 @@ final class Modes {
 
     static final long LIFE_STEAL_MS = 8_000L;
     static final long SOLAR_MS = 10_000L;
-    /** A solar chain breaks if you go this long without hitting. */
+    /** A solar chain breaks if you go this long without landing a (strong) hit. */
     static final long SOLAR_CHAIN_MS = 2_500L;
-    static final int SOLAR_MAX_STACKS = 13;
-    /** Bonus damage per stack above the first (0.5 = quarter of a heart). */
+    /** Bonus damage per stack above the first (0.5 = quarter of a heart). There is no limit on the number of stacks. */
     static final double SOLAR_DAMAGE_PER_STACK = 0.5;
+    /** Only hits with at least this much of the attack cooldown charged can count (1.0 = fully charged). */
+    static final float SOLAR_MIN_CHARGE = 0.9f;
 
     /** Ice Shards: how many shards you get, and how long you have to fire them. */
     static final int SHARD_COUNT = 3;
@@ -38,6 +40,10 @@ final class Modes {
     private final Map<UUID, Integer> shardCharges = new HashMap<>();
     private final Map<UUID, Long> shardsUntil = new HashMap<>();
     private final Map<UUID, Long> lastShard = new HashMap<>();
+    /** What the attack looked like just BEFORE it was dealt (Minecraft resets the charge before the damage event fires). */
+    private final Map<UUID, Float> attackCharge = new HashMap<>();
+    private final Map<UUID, Boolean> attackSprint = new HashMap<>();
+    private final Map<UUID, Long> attackStamp = new HashMap<>();
     private final Map<UUID, Long> lifeStealUntil = new HashMap<>();
     private final Map<UUID, Long> solarUntil = new HashMap<>();
     private final Map<UUID, Integer> solarStacks = new HashMap<>();
@@ -114,6 +120,9 @@ final class Modes {
         shardCharges.remove(id);
         shardsUntil.remove(id);
         lastShard.remove(id);
+        attackCharge.remove(id);
+        attackSprint.remove(id);
+        attackStamp.remove(id);
     }
 
     private static boolean isMelee(EntityDamageByEntityEvent ev) {
@@ -130,11 +139,18 @@ final class Modes {
         if (!(ev.getDamager() instanceof Player p) || !isMelee(ev) || !(ev.getEntity() instanceof LivingEntity target)) return;
         if (!solarActive(p) || spared(p, target)) return;
 
+        // Weak hits don't count: only FULLY CHARGED hits that are sprint hits or critical hits add to the chain.
+        // (A weak hit neither adds a stack nor breaks the chain; only 2.5 seconds without a counting hit does.)
         UUID id = p.getUniqueId();
         long now = System.currentTimeMillis();
+        boolean recent = now - attackStamp.getOrDefault(id, 0L) < 250L;
+        // The charge has already been reset by the time the damage event fires, so we use what was recorded just before.
+        // (A critical hit always needs a full charge, so it's a safe fallback if nothing was recorded.)
+        boolean charged = recent ? attackCharge.getOrDefault(id, 0f) >= SOLAR_MIN_CHARGE : ev.isCritical();
+        boolean sprinting = recent ? attackSprint.getOrDefault(id, false) : p.isSprinting();
+        if (!charged || !(sprinting || ev.isCritical())) return;
+
         int stacks = (now - solarLastHit.getOrDefault(id, 0L) <= SOLAR_CHAIN_MS) ? solarStacks.getOrDefault(id, 0) + 1 : 1;
-        if (ev.isCritical()) stacks++; // crits count double toward the chain
-        stacks = Math.min(stacks, SOLAR_MAX_STACKS);
         solarStacks.put(id, stacks);
         solarLastHit.put(id, now);
 
@@ -153,6 +169,15 @@ final class Modes {
         double cap = max != null ? max.getValue() : 20.0;
         p.setHealth(Math.min(cap, p.getHealth() + heal));
         plugin.abilities().lifeStealImpact(p, target);
+    }
+
+    /** Called just before every player attack, while the attack charge is still intact. */
+    void preAttack(PrePlayerAttackEntityEvent ev) {
+        Player p = ev.getPlayer();
+        UUID id = p.getUniqueId();
+        attackCharge.put(id, p.getAttackCooldown());
+        attackSprint.put(id, p.isSprinting());
+        attackStamp.put(id, System.currentTimeMillis());
     }
 
     /** Every left-click: Solar leaves light behind, and Ice Shards fires one shard. */

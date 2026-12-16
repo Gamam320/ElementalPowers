@@ -23,6 +23,7 @@ final class Fx {
     private final Player owner;
     private final World world;
     private final boolean showToOwner;
+    private boolean ownerOnly;
 
     /** Ability effects (owner visibility follows the config option). */
     Fx(Player owner) {
@@ -35,6 +36,18 @@ final class Fx {
         this.showToOwner = showToOwner;
     }
 
+    /** Particles only the owner can see (nobody else gets them). */
+    static Fx ownerOnly(Player owner) {
+        Fx fx = new Fx(owner, true);
+        fx.ownerOnly = true;
+        return fx;
+    }
+
+    private boolean sees(Player viewer) {
+        if (ownerOnly) return viewer.equals(owner);
+        return showToOwner || !viewer.equals(owner);
+    }
+
     void spawnParticle(Particle type, Location loc, int count) {
         spawnParticle(type, loc, count, 0, 0, 0, 0);
     }
@@ -45,13 +58,13 @@ final class Fx {
 
     void spawnParticle(Particle type, Location loc, int count, double dx, double dy, double dz, double extra) {
         for (Player viewer : world.getNearbyPlayers(loc, RANGE)) {
-            if (showToOwner || !viewer.equals(owner)) viewer.spawnParticle(type, loc, count, dx, dy, dz, extra);
+            if (sees(viewer)) viewer.spawnParticle(type, loc, count, dx, dy, dz, extra);
         }
     }
 
     <T> void spawnParticle(Particle type, Location loc, int count, double dx, double dy, double dz, double extra, T data) {
         for (Player viewer : world.getNearbyPlayers(loc, RANGE)) {
-            if (showToOwner || !viewer.equals(owner)) viewer.spawnParticle(type, loc, count, dx, dy, dz, extra, data);
+            if (sees(viewer)) viewer.spawnParticle(type, loc, count, dx, dy, dz, extra, data);
         }
     }
 

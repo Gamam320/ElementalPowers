@@ -24,13 +24,19 @@ public final class HaloContext {
     public final int tick;
     /** True for about a second after the player uses an ability: add extra sparkle (not a bigger ring). */
     public final boolean pulsing;
+    /**
+     * True once the player's halo has been awakened (see ElementalPowers#setAwakened). Awakened halos automatically get a
+     * second ring above the first; a halo can also check this to add its own flourish.
+     */
+    public final boolean awakened;
 
-    HaloContext(Player player, Fx fx, Location center, int tick, boolean pulsing) {
+    HaloContext(Player player, Fx fx, Location center, int tick, boolean pulsing, boolean awakened) {
         this.player = player;
         this.fx = fx;
         this.center = center;
         this.tick = tick;
         this.pulsing = pulsing;
+        this.awakened = awakened;
     }
 
     /** Halo radius in blocks (always the same). */
@@ -70,6 +76,7 @@ public final class HaloContext {
         for (int i = 0; i < n; i++) {
             double a = phase + i * (Math.PI * 2 / n);
             fx.dust(at(a, RADIUS), 1, 0, colours[i % colours.length], SIZE);
+            if (awakened) fx.dust(at(-a, RADIUS, 0.2), 1, 0, colours[(i + 1) % colours.length], SIZE); // awakened: a second ring
         }
     }
 
@@ -80,6 +87,7 @@ public final class HaloContext {
         for (int i = 0; i < n; i++) {
             double a = phase + i * (Math.PI * 2 / n);
             fx.fade(at(a, RADIUS), 1, 0, from, to, SIZE);
+            if (awakened) fx.fade(at(-a, RADIUS, 0.2), 1, 0, from, to, SIZE);
         }
     }
 }

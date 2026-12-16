@@ -18,6 +18,7 @@ import org.bukkit.command.TabExecutor;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Cancellable;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -26,6 +27,14 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityAirChangeEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityEvent;
+import org.bukkit.event.inventory.CraftItemEvent;
+import org.bukkit.event.inventory.PrepareItemCraftEvent;
+import org.bukkit.event.inventory.PrepareSmithingEvent;
+import org.bukkit.event.inventory.SmithItemEvent;
+import org.bukkit.event.player.PlayerResourcePackStatusEvent;
+import org.bukkit.entity.HumanEntity;
+import java.util.logging.Level;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.EntityToggleGlideEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
@@ -38,7 +47,6 @@ import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
-import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.EquipmentSlotGroup;
 import org.bukkit.inventory.ItemStack;
@@ -72,6 +80,8 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     private Modes modes;
     private Lunge lunge;
     private MythicWeapons mythic;
+    private ResourcePackManager packs;
+    private final Map<UUID, Long> rollStarted = new HashMap<>();
 
     /** the victim of the ability hit currently being applied (see markTrueDamage) */
     private volatile UUID trueTarget;
@@ -102,6 +112,8 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     private final Map<UUID, Long> energyStamp = new HashMap<>();
     private NamespacedKey energyKey;
     private NamespacedKey energyTimeKey;
+    private NamespacedKey goldAbsorbKey;
+    private NamespacedKey awakenedKey;
     /** the resource pack font that holds the custom bubble textures (assets/elementalpowers/font/bubbles.json) */
     private static final NamespacedKey BUBBLE_FONT = NamespacedKey.fromString("elementalpowers:bubbles");
 
@@ -113,6 +125,8 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         haloKey = new NamespacedKey(this, "halo");
         energyKey = new NamespacedKey(this, "energy");
         energyTimeKey = new NamespacedKey(this, "energy_time");
+        goldAbsorbKey = new NamespacedKey(this, "gold_absorb");
+        awakenedKey = new NamespacedKey(this, "halo_awakened");
         Fx.showOwnAbilityParticles = getConfig().getBoolean("show-own-ability-particles", false);
         halos = new Halos();
         modes = new Modes(this);
@@ -120,6 +134,10 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         abilities = new Abilities(this);
         core = new ElementCore(this);
         mythic = new MythicWeapons(this);
+        packs = new ResourcePackManager(this);
+        packs.prepare();
+        registerLungeEvent();
+        getLogger().info("ElementalPowers enabled on " + getServer().getVersion() + " (Paper API " + getServer().getBukkitVersion() + ")");
         core.registerRecipe();
         trust = new TrustManager(this);
         trust.load();
@@ -144,7 +162,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             for (Player p : getServer().getOnlinePlayers()) {
                 Element e = getElement(p);
                 if (e == null || rolling.containsKey(p.getUniqueId())) continue;
-                halos.render(p, e, p.getPersistentDataContainer().get(haloKey, PersistentDataType.STRING), height);
+                halos.render(p, e, p.getPersistentDataContainer().get(haloKey, PersistentDataType.STRING), height, isAwakened(p));
             }
         }, 20L, 2L);
 
@@ -153,8 +171,22 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
 
         // Mythic weapons: effects of weapons that just sit in your inventory (invisibility, Strength, sunny hearts)
         getServer().getScheduler().runTaskTimer(this, () -> {
-            for (Player p : getServer().getOnlinePlayers()) mythic.tick(p);
+            long nowMs = System.currentTimeMillis();
+            for (Player p : getServer().getOnlinePlayers()) {
+                mythic.tick(p);
+                // watchdog: a roll can never leave you stuck without abilities for more than ~20 seconds
+                Long started = rollStarted.get(p.getUniqueId());
+                if (started != null && rolling.containsKey(p.getUniqueId()) && nowMs - started > 20_000L) {
+                    getLogger().warning("Roll for " + p.getName() + " took too long: finishing it now.");
+                    finishRollNow(p);
+                }
+            }
         }, 40L, 20L);
+
+        // Mythic weapons: ambient particles around the weapon in your hand
+        getServer().getScheduler().runTaskTimer(this, () -> {
+            for (Player p : getServer().getOnlinePlayers()) mythic.tickParticles(p);
+        }, 40L, 3L);
 
         // Lunge: hand the enchantment back to spears whose cooldown is over
         getServer().getScheduler().runTaskTimer(this, () -> {
@@ -191,14 +223,15 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     /**
      * The energy display, pushed right toward the hunger bar:
      *
-     *     ●●●●●◑○○○○   1:5 2:5 3:4
+     *     ••••◦····  1(5) 2(5) 3s   Solis 2:41
      *
-     * - ten "bubbles" in your element's colour: ● full, ◔ ◑ ◕ filling up, ○ empty (one fills every 8 seconds)
-     * - then each ability: its key number and how many bubbles it costs.
-     *     element colour = you can use it     red = not enough energy
-     *     grey + number  = short repeat delay (seconds) before you can use that same ability again
-     * - ON / x3 appear beside abilities that are currently running (Life Steal, Solar, Ice Shards).
-     * If you're holding a Lunge spear, its cooldown is added at the end.
+     * - ten small bubbles in your element's colour (one fills back every 8 seconds)
+     * - each ability: its key and, in brackets, how much energy it costs.
+     *     element colour = ready      red = not enough energy
+     *     grey + a white countdown (3s) = you used that ability a moment ago, wait for it to reach 0
+     * - ON / x3 appear beside abilities that are running (Life Steal, Solar, Ice Shards)
+     * - holding a mythic weapon adds its name: its cost when ready, or its countdown (m:ss) when it isn't
+     * - holding a Lunge spear adds L<seconds> while the lunge is on cooldown
      */
     private Component buildEnergyUi(Player p, Element e, long now) {
         Map<String, Long> cd = cooldowns.getOrDefault(p.getUniqueId(), Map.of());
@@ -217,14 +250,13 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         for (int i = 0; i < bubbles; i++) {
             int state = i < full ? 0 : (i == full && frac > 0.12) ? 1 : 2; // 0 full, 1 partly filled, 2 empty
             if (custom) {
-                // textures keep their own colours, so the text colour is white
                 b.append(Component.text(String.valueOf(bubbleChar(e, state)), NamedTextColor.WHITE).font(BUBBLE_FONT));
             } else if (state == 0) {
-                b.append(Component.text("\u2022", e.color())); // small dot: full
+                b.append(Component.text("\u2022", e.color()));
             } else if (state == 1) {
-                b.append(Component.text("\u25E6", e.color()));  // small ring: filling
+                b.append(Component.text("\u25E6", e.color()));
             } else {
-                b.append(Component.text("\u00B7", NamedTextColor.DARK_GRAY)); // tiny dot: empty
+                b.append(Component.text("\u00B7", NamedTextColor.DARK_GRAY));
             }
         }
         b.append(Component.text(" "));
@@ -239,20 +271,34 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             TextColor tokenColor = (flashing || !affordable) ? NamedTextColor.RED
                     : delay > 0 ? NamedTextColor.GRAY
                     : e.color();
-            b.append(Component.text((i + 1) + ":" + fmt(ab.cost()), tokenColor));
+            b.append(Component.text((i + 1) + "(" + fmt(ab.cost()) + ")", tokenColor));
 
             String active = modes.activeLabel(p, ab.name());
             if (active != null) {
                 b.append(Component.text(" " + active, e.color(), TextDecoration.BOLD));
             } else if (delay > 0) {
-                b.append(Component.text(" " + (int) Math.ceil(delay / 1000.0), NamedTextColor.DARK_GRAY));
+                // the countdown pops up next to it: 5s, 4s, 3s ...
+                b.append(Component.text(" " + (int) Math.ceil(delay / 1000.0) + "s", NamedTextColor.WHITE, TextDecoration.BOLD));
             }
             if (i < list.size() - 1) b.append(Component.text(" "));
         }
 
+        MythicWeapons.Weapon held = mythic.weaponOf(p.getInventory().getItemInMainHand());
+        if (held != null && held != MythicWeapons.Weapon.ZEPHYR) {
+            long left = Math.max(0L, cd.getOrDefault("mythic:" + held.id, 0L) - now);
+            b.append(Component.text("  "));
+            if (left > 0) {
+                b.append(Component.text(held.shortName + " ", NamedTextColor.GRAY));
+                b.append(Component.text(mmss((long) Math.ceil(left / 1000.0)), NamedTextColor.WHITE, TextDecoration.BOLD));
+            } else {
+                b.append(Component.text(held.shortName + "(" + fmt(mythic.cost(held)) + ")", held.color));
+            }
+        }
+
         Integer lungeLeft = lunge.secondsLeft(p);
-        if (lungeLeft != null && lungeLeft > 0) { // only shown while it's cooling down
-            b.append(Component.text(" L" + lungeLeft, NamedTextColor.GRAY));
+        if (lungeLeft != null && lungeLeft > 0) {
+            b.append(Component.text("  L", NamedTextColor.GRAY));
+            b.append(Component.text(String.valueOf(lungeLeft), NamedTextColor.WHITE, TextDecoration.BOLD));
         }
         return b.build();
     }
@@ -319,29 +365,58 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         return modes;
     }
 
+    // ---- halo awakening ------------------------------------------------------------------------
+    // A halo can be "awakened". Right now only operators can do it (/halo awaken [player]); the day an awakening item
+    // exists, it only has to call setAwakened(player, true). Awakened halos get a second ring automatically, and any
+    // halo can look at HaloContext#awakened to add its own flourish.
+
+    public boolean isAwakened(Player p) {
+        return p.getPersistentDataContainer().has(awakenedKey, PersistentDataType.BYTE);
+    }
+
+    public void setAwakened(Player p, boolean awakened) {
+        if (awakened) p.getPersistentDataContainer().set(awakenedKey, PersistentDataType.BYTE, (byte) 1);
+        else p.getPersistentDataContainer().remove(awakenedKey);
+    }
+
     boolean isRolling(Player p) {
         return rolling.containsKey(p.getUniqueId());
     }
 
-    /** Mythic weapon check: past the short repeat delay and enough energy? Says why not (silently if just the delay). */
-    boolean weaponReady(Player p, String key, double cost) {
+    MythicWeapons mythic() {
+        return mythic;
+    }
+
+    private static String mmss(long seconds) {
+        return String.format("%d:%02d", seconds / 60, seconds % 60);
+    }
+
+    /** Mythic weapon check: is its cooldown over and is there enough energy? Always tells the player why not. */
+    boolean weaponReady(Player p, String key, String name, double cost) {
         Map<String, Long> cd = cooldowns.computeIfAbsent(p.getUniqueId(), k -> new HashMap<>());
-        if (System.currentTimeMillis() < cd.getOrDefault(key, 0L)) return false;
+        long left = cd.getOrDefault(key, 0L) - System.currentTimeMillis();
+        if (left > 0) {
+            say(p, Component.text(name + " ready in " + mmss((long) Math.ceil(left / 1000.0)), NamedTextColor.RED));
+            return false;
+        }
         if (cost > 0 && getEnergy(p) + 1e-6 < cost) {
-            say(p, Component.text("Not enough energy (" + fmt(cost) + " needed)", NamedTextColor.RED));
+            say(p, Component.text("Not enough energy for " + name + " (" + fmt(cost) + " needed)", NamedTextColor.RED));
             return false;
         }
         return true;
     }
 
-    /** Charges the energy and starts the short repeat delay after a mythic weapon was actually used. */
-    void weaponUsed(Player p, String key, double cost) {
+    /** Charges the energy and starts the cooldown (0 = none) after a mythic weapon was actually used. */
+    void weaponUsed(Player p, String key, double cost, int cooldownSeconds) {
         Map<String, Long> cd = cooldowns.computeIfAbsent(p.getUniqueId(), k -> new HashMap<>());
-        int delay = Math.max(1, getConfig().getInt("min-cooldown-seconds", 5));
-        cd.put(key, System.currentTimeMillis() + delay * 1000L);
+        if (cooldownSeconds > 0) cd.put(key, System.currentTimeMillis() + cooldownSeconds * 1000L);
         if (cost > 0) spendEnergy(p, cost);
         halos.pulse(p);
         lastUi.remove(p.getUniqueId());
+    }
+
+    private void debug(String message) {
+        if (getConfig().getBoolean("debug", false)) getLogger().info("[debug] " + message);
     }
 
     public boolean isTrusted(Player a, Player b) {
@@ -359,6 +434,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         BukkitTask old = rollTasks.remove(id);
         if (old != null) old.cancel();
         rolling.put(id, target);
+        rollStarted.put(id, System.currentTimeMillis());
         lastUi.remove(id);
 
         // normal rolls never show the mythic Gold; a Gold Core roll cycles through everything
@@ -551,6 +627,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             case EARTH -> addBonusHearts(p);
             case LIGHTNING -> giveInfinite(p, PotionEffectType.SPEED);
             case GOLD -> { // Gilded Skin: absorption hearts that keep coming back (up to 5)
+                Absorption.ensure(p, goldAbsorbKey, 10.0); // raise the cap first, otherwise the hearts never appear
                 double absorption = p.getAbsorptionAmount();
                 if (absorption < 10.0) p.setAbsorptionAmount(Math.min(10.0, absorption + 4.0));
             }
@@ -570,7 +647,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     }
 
     private void clearPassives(Player p) {
-        if (getElement(p) == Element.GOLD) p.setAbsorptionAmount(0);
+        Absorption.remove(p, goldAbsorbKey);
         for (PotionEffectType t : List.of(PotionEffectType.FIRE_RESISTANCE, PotionEffectType.DOLPHINS_GRACE, PotionEffectType.SPEED)) {
             PotionEffect cur = p.getPotionEffect(t);
             if (cur != null && cur.isInfinite()) p.removePotionEffect(t);
@@ -596,7 +673,10 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     // ------------------------------------------------------------------ ABILITIES
 
     public void useAbility(Player p, int slot) {
-        if (rolling.containsKey(p.getUniqueId())) return; // still rolling an element
+        if (rolling.containsKey(p.getUniqueId())) {
+            debug(p.getName() + " used ability " + slot + " but is still rolling an element");
+            return; // still rolling an element
+        }
         Element e = getElement(p);
         if (e == null) {
             say(p, Component.text("You don't have an element yet.", NamedTextColor.RED));
@@ -622,7 +702,16 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             return;
         }
 
-        if (ab.action().test(p)) {
+        boolean used;
+        try {
+            used = ab.action().test(p);
+        } catch (Throwable t) {
+            getLogger().log(Level.SEVERE, "Ability " + ab.name() + " failed for " + p.getName() + " (please send this to the plugin author)", t);
+            say(p, Component.text(ab.name() + " hit an error. Tell an admin (see the console).", NamedTextColor.RED));
+            return;
+        }
+        debug(p.getName() + " used " + ab.name() + " -> " + (used ? "ok" : "no target"));
+        if (used) {
             cd.put(ab.name(), now + ab.cooldownSeconds() * 1000L);
             spendEnergy(p, ab.cost());
             halos.pulse(p); // the halo flares for a moment
@@ -675,6 +764,9 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         p.discoverRecipe(core.recipeKey());
         trust.rememberName(p);
         loadEnergy(p);
+        getServer().getScheduler().runTaskLater(this, () -> {
+            if (p.isOnline()) packs.send(p);
+        }, 20L);
 
         if (getElement(p) == null && getConfig().getBoolean("random-element-on-join", true)) {
             // small delay so the roll isn't lost behind the join screen
@@ -695,6 +787,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         finishRollNow(ev.getPlayer());
         saveEnergy(ev.getPlayer());
         mythic.forget(ev.getPlayer());
+        lunge.forget(ev.getPlayer().getUniqueId());
         energy.remove(ev.getPlayer().getUniqueId());
         energyStamp.remove(ev.getPlayer().getUniqueId());
         UUID id = ev.getPlayer().getUniqueId();
@@ -737,9 +830,83 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         }
     }
 
-    // ------------------------------------------------------------- MYTHIC WEAPONS
+    // ------------------------------------------------- NETHERITE GEAR CAN'T BE CRAFTED
+    // Smithing is the only way to make netherite gear. Swords, axes, spears and ALL armor are blocked;
+    // pickaxes, shovels and hoes still work.
+
+    private static boolean blockedNetherite(Material m) {
+        String n = m.name();
+        if (!n.startsWith("NETHERITE_")) return false;
+        return n.endsWith("_SWORD") || n.endsWith("_AXE") || n.endsWith("_SPEAR") || n.endsWith("_HELMET")
+                || n.endsWith("_CHESTPLATE") || n.endsWith("_LEGGINGS") || n.endsWith("_BOOTS") || n.endsWith("_ARMOR");
+    }
 
     @EventHandler(ignoreCancelled = true)
+    public void onSmithingPrepare(PrepareSmithingEvent ev) {
+        if (!getConfig().getBoolean("block-netherite-crafting", true)) return;
+        ItemStack result = ev.getResult();
+        if (result == null || !blockedNetherite(result.getType())) return;
+        ev.setResult(null);
+        for (HumanEntity viewer : ev.getViewers()) {
+            if (viewer instanceof Player pl) say(pl, Component.text("Netherite weapons and armor can't be crafted here.", NamedTextColor.RED));
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onSmithingTake(SmithItemEvent ev) {
+        if (!getConfig().getBoolean("block-netherite-crafting", true)) return;
+        ItemStack result = ev.getCurrentItem();
+        if (result != null && blockedNetherite(result.getType())) ev.setCancelled(true);
+    }
+
+    // ------------------------------------------------------------------ MACES CAN'T BE CRAFTED
+
+    @EventHandler(ignoreCancelled = true)
+    public void onCraftPrepare(PrepareItemCraftEvent ev) {
+        if (!getConfig().getBoolean("block-mace-crafting", true)) return;
+        ItemStack result = ev.getInventory().getResult();
+        if (result != null && result.getType() == Material.MACE) ev.getInventory().setResult(null);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onCraftTake(CraftItemEvent ev) {
+        if (!getConfig().getBoolean("block-mace-crafting", true)) return;
+        ItemStack result = ev.getCurrentItem();
+        if (result != null && result.getType() == Material.MACE) {
+            ev.setCancelled(true);
+            if (ev.getWhoClicked() instanceof Player pl) say(pl, Component.text("Maces can't be crafted here.", NamedTextColor.RED));
+        }
+    }
+
+    // ------------------------------------------------------------ RESOURCE PACK + LUNGE EVENT
+
+    @EventHandler
+    public void onPackStatus(PlayerResourcePackStatusEvent ev) {
+        packs.onStatus(ev);
+    }
+
+    /**
+     * Paper 26.3 and newer fire EntityLungeEvent for spear lunges. It's looked up by name so the plugin still loads
+     * on older servers (which fall back to the swing-based limiter in Lunge).
+     */
+    private void registerLungeEvent() {
+        try {
+            Class<? extends Event> type = Class.forName("io.papermc.paper.event.entity.EntityLungeEvent").asSubclass(Event.class);
+            getServer().getPluginManager().registerEvent(type, this, EventPriority.HIGH, (listener, event) -> {
+                if (event instanceof EntityEvent ee && ee.getEntity() instanceof Player p && event instanceof Cancellable c) {
+                    lunge.onLungeEvent(p, c);
+                }
+            }, this, false);
+            lunge.setEventMode(true);
+            getLogger().info("Lunge cooldown: using the server's lunge event.");
+        } catch (ClassNotFoundException | ClassCastException ex) {
+            getLogger().info("Lunge cooldown: this server has no lunge event, using the swing-based fallback.");
+        }
+    }
+
+    // ------------------------------------------------------------- MYTHIC WEAPONS
+
+    @EventHandler(priority = EventPriority.HIGH)
     public void onMythicUse(PlayerInteractEvent ev) {
         mythic.onUse(ev);
     }
@@ -793,6 +960,12 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     }
 
     /** DARK Life Steal / LIGHT Solar: they change how your normal hits behave. */
+    /** Records the attack charge before Minecraft resets it (Solar needs fully charged hits). */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onPreAttack(io.papermc.paper.event.player.PrePlayerAttackEntityEvent ev) {
+        modes.preAttack(ev);
+    }
+
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onSolarHit(EntityDamageByEntityEvent ev) {
         modes.solarHit(ev);
@@ -806,7 +979,10 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
     @EventHandler
     public void onSwing(PlayerAnimationEvent ev) {
         modes.swing(ev);
-        if (ev.getAnimationType() == org.bukkit.event.player.PlayerAnimationType.ARM_SWING) lunge.onSwing(ev.getPlayer());
+        if (ev.getAnimationType() == org.bukkit.event.player.PlayerAnimationType.ARM_SWING) {
+            lunge.onSwing(ev.getPlayer());
+            mythic.onSwing(ev.getPlayer()); // swing trail for mythic weapons
+        }
     }
 
     // ------------------------------------------------------------- FROZEN PLAYERS
@@ -872,15 +1048,6 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         Player p = ev.getPlayer();
         Element e = getElement(p);
         if (e != null && onCooldown(p, e, slot)) ev.setCancelled(true);
-    }
-
-    /** Hotkeys: F = ability 1, Shift+F = ability 2. */
-    @EventHandler
-    public void onSwapHands(PlayerSwapHandItemsEvent ev) {
-        Player p = ev.getPlayer();
-        if (!getConfig().getBoolean("hotkeys", true) || getElement(p) == null) return;
-        ev.setCancelled(true);
-        useAbility(p, p.isSneaking() ? 2 : 1); // does nothing at all if that ability is still cooling down
     }
 
     /** Right-click an Elemental Core to reroll your element. */
@@ -1067,22 +1234,22 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         }
     }
 
-    /** /mythic list | /mythic give <weapon> [player]   (operators only) */
+    /** /mythic list | /mythic give <weapon> [player] [replace]   (operators only) */
     private void handleMythic(CommandSender sender, String[] args) {
         if (!sender.hasPermission("elemental.admin")) {
             sender.sendMessage(Component.text("Only operators can use this command.", NamedTextColor.RED));
             return;
         }
-        if (args.length == 0 || args[0].equalsIgnoreCase("list")) {
-            sender.sendMessage(Component.text("Mythic weapons:", NamedTextColor.GRAY));
+        if (args.length == 0 || args[0].equalsIgnoreCase("list") || args[0].equalsIgnoreCase("where")) {
+            sender.sendMessage(Component.text("Mythic weapons (only one of each exists):", NamedTextColor.GRAY));
             for (MythicWeapons.Weapon w : MythicWeapons.Weapon.values()) {
-                sender.sendMessage(Component.text(" - " + w.id + "  (" + w.displayName + ")", w.color));
+                sender.sendMessage(Component.text(" - " + w.id + "  (" + w.displayName + ")  " + mythic.statusOf(w), w.color));
             }
-            sender.sendMessage(Component.text("/mythic give <weapon> [player]", NamedTextColor.GRAY));
+            sender.sendMessage(Component.text("/mythic give <weapon> [player] [replace]", NamedTextColor.GRAY));
             return;
         }
         if (!args[0].equalsIgnoreCase("give") || args.length < 2) {
-            sender.sendMessage(Component.text("Usage: /mythic give <weapon> [player]", NamedTextColor.RED));
+            sender.sendMessage(Component.text("Usage: /mythic give <weapon> [player] [replace]", NamedTextColor.RED));
             return;
         }
         MythicWeapons.Weapon w = MythicWeapons.Weapon.byId(args[1]);
@@ -1090,11 +1257,34 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             sender.sendMessage(Component.text("Unknown weapon. Use /mythic list.", NamedTextColor.RED));
             return;
         }
-        Player target = resolveTarget(sender, args, 2);
-        if (target == null) return;
-        target.getInventory().addItem(mythic.create(w, 1))
-                .values().forEach(left -> target.getWorld().dropItemNaturally(target.getLocation(), left));
-        sender.sendMessage(Component.text("Gave " + w.displayName + " to " + target.getName(), NamedTextColor.GRAY));
+        boolean replace = false;
+        String playerName = null;
+        for (int i = 2; i < args.length; i++) {
+            if (args[i].equalsIgnoreCase("replace")) replace = true;
+            else playerName = args[i];
+        }
+        Player target;
+        if (playerName != null) {
+            target = Bukkit.getPlayerExact(playerName);
+            if (target == null) {
+                sender.sendMessage(Component.text("Player not found: " + playerName, NamedTextColor.RED));
+                return;
+            }
+        } else if (sender instanceof Player self) {
+            target = self;
+        } else {
+            sender.sendMessage("Console must name a player.");
+            return;
+        }
+
+        ItemStack item = mythic.issue(w, replace, target);
+        if (item == null) {
+            sender.sendMessage(Component.text(w.displayName + " already exists (" + mythic.statusOf(w) + "). Use /mythic give "
+                    + w.id + " <player> replace to make a new one and void the old copy.", NamedTextColor.RED));
+            return;
+        }
+        target.getInventory().addItem(item).values().forEach(left -> target.getWorld().dropItemNaturally(target.getLocation(), left));
+        sender.sendMessage(Component.text("Gave " + w.displayName + " to " + target.getName() + (replace ? " (old copy voided)" : ""), NamedTextColor.GRAY));
     }
 
     /** /halo list | /halo <id|default> [player]   (operators only) */
@@ -1108,7 +1298,15 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             for (HaloStyle style : halos.all()) {
                 sender.sendMessage(Component.text(" - " + style.id() + "  (" + style.displayName() + ")", NamedTextColor.GRAY));
             }
-            sender.sendMessage(Component.text("/halo <id> [player]   or   /halo default [player]", NamedTextColor.GRAY));
+            sender.sendMessage(Component.text("/halo <id> [player]   /halo default [player]   /halo awaken|unawaken [player]", NamedTextColor.GRAY));
+            return;
+        }
+        if (args[0].equalsIgnoreCase("awaken") || args[0].equalsIgnoreCase("unawaken")) {
+            Player who = resolveTarget(sender, args, 1);
+            if (who == null) return;
+            boolean on = args[0].equalsIgnoreCase("awaken");
+            setAwakened(who, on);
+            sender.sendMessage(Component.text(who.getName() + "'s halo is " + (on ? "awakened." : "no longer awakened."), NamedTextColor.GRAY));
             return;
         }
         Player target = resolveTarget(sender, args, 1);
@@ -1129,6 +1327,29 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
         sender.sendMessage(Component.text(target.getName() + " now has the " + style.displayName() + " halo.", NamedTextColor.GRAY));
     }
 
+    /** /ability info: shows exactly why an ability would or wouldn't work right now. */
+    private void showInfo(Player p) {
+        Element e = getElement(p);
+        long now = System.currentTimeMillis();
+        p.sendMessage(Component.text("--- ability info ---", NamedTextColor.DARK_GRAY));
+        p.sendMessage(Component.text("Element: " + (e == null ? "none" : e.displayName())
+                + (rolling.containsKey(p.getUniqueId()) ? "   (still rolling: abilities are locked until it lands)" : ""), NamedTextColor.GRAY));
+        p.sendMessage(Component.text("Energy: " + String.format("%.1f", getEnergy(p)) + " / " + (int) maxEnergy() + " bubbles", NamedTextColor.GRAY));
+        if (e != null) {
+            Map<String, Long> cd = cooldowns.getOrDefault(p.getUniqueId(), Map.of());
+            int i = 1;
+            for (Abilities.Ability ab : abilities.list(e)) {
+                long delay = Math.max(0L, cd.getOrDefault(ab.name(), 0L) - now);
+                String state = delay > 0 ? "waiting " + (int) Math.ceil(delay / 1000.0) + "s"
+                        : getEnergy(p) + 1e-6 < ab.cost() ? "not enough energy" : "READY";
+                p.sendMessage(Component.text("  /a" + i + "  " + ab.name() + "  cost " + fmt(ab.cost()) + "  " + state, NamedTextColor.GRAY));
+                i++;
+            }
+        }
+        p.sendMessage(Component.text("Use abilities with /a1 /a2 /a3 (bind them to keys with a command-keybind mod). "
+                + "Mythic weapons: Shift + right-click.", NamedTextColor.GRAY));
+    }
+
     private void handleAbility(CommandSender sender, String[] args) {
         if (!(sender instanceof Player p)) {
             sender.sendMessage("Players only.");
@@ -1147,6 +1368,10 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
                 p.sendMessage(Component.text("[" + i + "] /a" + i + "  " + ab.name() + " (" + fmt(ab.cost()) + " energy, " + ab.cooldownSeconds() + "s repeat delay) - " + ab.description(), NamedTextColor.GRAY));
                 i++;
             }
+            return;
+        }
+        if (args[0].equalsIgnoreCase("info")) {
+            showInfo(p);
             return;
         }
         try {
@@ -1170,7 +1395,7 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
             if (args.length == 2) return null; // default: online player names
             if (args.length == 3 && (args[0].equalsIgnoreCase("give") || args[0].equalsIgnoreCase("givegold"))) return filter(List.of("1", "4", "16", "64"), args[2]);
         } else if (name.equals("ability") && args.length == 1) {
-            return filter(List.of("1", "2", "3"), args[0]);
+            return filter(List.of("1", "2", "3", "info"), args[0]);
         } else if (name.equals("trust") && sender instanceof Player p) {
             return trust.tab(p, args);
         } else if (name.equals("abilities") && args.length == 1) {
@@ -1185,11 +1410,15 @@ public final class ElementalPowers extends JavaPlugin implements Listener, TabEx
                 for (MythicWeapons.Weapon w : MythicWeapons.Weapon.values()) ids.add(w.id);
                 return filter(ids, args[1]);
             }
-            if (args.length == 3) return null; // online player names
+            if (args.length >= 3 && args[0].equalsIgnoreCase("give")) {
+                List<String> options = new ArrayList<>(List.of("replace"));
+                for (Player online : getServer().getOnlinePlayers()) options.add(online.getName());
+                return filter(options, args[args.length - 1]);
+            }
         } else if (name.equals("halo")) {
             if (!sender.hasPermission("elemental.admin")) return List.of();
             if (args.length == 1) {
-                List<String> options = new ArrayList<>(List.of("list", "default"));
+                List<String> options = new ArrayList<>(List.of("list", "default", "awaken", "unawaken"));
                 for (HaloStyle style : halos.all()) options.add(style.id());
                 return filter(options, args[0]);
             }

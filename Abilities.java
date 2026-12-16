@@ -1,5 +1,6 @@
 package com.example.elemental;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.GameMode;
@@ -29,6 +30,7 @@ import org.bukkit.util.Vector;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -110,6 +112,8 @@ public final class Abilities {
     private final Map<Element, List<Ability>> table = new EnumMap<>(Element.class);
     private final NamespacedKey freezeSpeedKey;
     private final NamespacedKey freezeJumpKey;
+    private final NamespacedKey gildedKey;
+    private final Map<UUID, Long> gildedUntil = new HashMap<>();
     /** Players currently frozen by Freeze (the plugin's event handlers lock them down). */
     private final Set<UUID> frozenPlayers = new HashSet<>();
 
@@ -117,6 +121,7 @@ public final class Abilities {
         this.plugin = plugin;
         this.freezeSpeedKey = new NamespacedKey(plugin, "freeze_speed");
         this.freezeJumpKey = new NamespacedKey(plugin, "freeze_jump");
+        this.gildedKey = new NamespacedKey(plugin, "gilded_barrier");
 
         table.put(Element.FIRE, List.of(
                 new Ability("Explosion", cd("Explosion"), "5x5 blast around you, sets enemies on fire (3.75 hearts)", this::explosion),
@@ -147,7 +152,7 @@ public final class Abilities {
 
         table.put(Element.LIGHT, List.of(
                 new Ability("Flare", cd("Flare"), "Blind + darken everything within 5 blocks for 6s (Dark players burn instead)", this::flare),
-                new Ability("Solar", cd("Solar"), "For 10s your swings shine and chained hits/crits stack bonus damage", this::solar)
+                new Ability("Solar", cd("Solar"), "For 10s your swings shine. Fully charged sprint hits and crits stack bonus damage with no limit; 2.5s without one breaks the chain", this::solar)
         ));
 
         table.put(Element.ACID, List.of(
@@ -161,9 +166,9 @@ public final class Abilities {
         ));
 
         table.put(Element.LIGHTNING, List.of(
-                new Ability("Lightning Strike", cd("Lightning Strike"), "Call lightning down where you look (5 hearts in a 3 block area)", this::lightningStrike),
-                new Ability("Chain Lightning", cd("Chain Lightning"), "Zap what you look at; it jumps to up to 3 more nearby targets (3 hearts each)", this::chainLightning),
-                new Ability("Static Burst", cd("Static Burst"), "Shock everything within 4 blocks (3 hearts + Slowness)", this::staticBurst)
+                new Ability("Lightning Strike", cd("Lightning Strike"), "Call lightning down where you look (4 hearts in a 3 block area)", this::lightningStrike),
+                new Ability("Chain Lightning", cd("Chain Lightning"), "Zap what you look at; it jumps to up to 3 more nearby targets (2.5 hearts each)", this::chainLightning),
+                new Ability("Static Burst", cd("Static Burst"), "Shock everything within 4 blocks (2.5 hearts + Slowness)", this::staticBurst)
         ));
 
         table.put(Element.GOLD, List.of(
@@ -1055,8 +1060,8 @@ public final class Abilities {
 
         for (Entity e : world.getNearbyEntities(at, 3.0, 3.0, 3.0)) {
             if (e instanceof LivingEntity le && valid(p, le)) {
-                hit(p, le, 10.0);
-                le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 30, 2));
+                hit(p, le, 8.0);
+                le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 20, 2));
             }
         }
         return true;
@@ -1092,7 +1097,7 @@ public final class Abilities {
                     drawArc(w, from, to);
                     w.spawnParticle(Particle.ELECTRIC_SPARK, to, 20, 0.3, 0.5, 0.3, 0.2);
                     w.playSound(to, "entity.lightning_bolt.impact", 0.7f, 1.8f);
-                    hit(p, target, 6.0);
+                    hit(p, target, 5.0);
                 }
             }.runTaskLater(plugin, i * 3L);
         }
@@ -1139,8 +1144,8 @@ public final class Abilities {
             w.spawnParticle(Particle.ELECTRIC_SPARK, l, 2, 0.1, 0.3, 0.1, 0.2);
         });
         for (LivingEntity le : sphere(p, 4.0)) {
-            hit(p, le, 6.0);
-            le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 1));
+            hit(p, le, 5.0);
+            le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 30, 1));
         }
         return true;
     }
@@ -1169,8 +1174,17 @@ public final class Abilities {
     private boolean gildedBarrier(Player p) {
         Fx w = new Fx(p);
         Location c = p.getLocation().add(0, 1, 0);
-        p.setAbsorptionAmount(Math.max(p.getAbsorptionAmount(), 20.0)); // 10 absorption hearts
+        Absorption.add(p, gildedKey, 20.0); // 10 absorption hearts (raises the cap first, then fills it)
         p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 160, 2));
+        UUID id = p.getUniqueId();
+        gildedUntil.put(id, System.currentTimeMillis() + 8000L);
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            Long until = gildedUntil.get(id);
+            if (until != null && System.currentTimeMillis() >= until - 50L) {
+                gildedUntil.remove(id);
+                if (p.isOnline()) Absorption.remove(p, gildedKey);
+            }
+        }, 162L);
         w.playSound(c, "block.beacon.activate", 1.0f, 1.8f);
         shockwave(p.getLocation().add(0, 0.3, 0), 2.5, 4, 20, l -> fade(w, l, 2, 0.08, GOLD_PALE, GOLD_DEEP, 1.4f));
         w.spawnParticle(Particle.BLOCK, c, 30, 0.6, 0.9, 0.6, 0, Material.GOLD_BLOCK.createBlockData());
@@ -1213,6 +1227,9 @@ public final class Abilities {
 
     /** breakShield = true also disables a raised shield and lets the damage through it (Quake). */
     private void hit(Player caster, LivingEntity target, double amount, boolean breakShield) {
+        // Nothing the plugin does (abilities, mythic weapon effects) can do more than damage-cap-hearts (default 6 hearts)
+        double cap = plugin.getConfig().getDouble("damage-cap-hearts", 6.0) * 2.0;
+        if (cap > 0) amount = Math.min(amount, cap);
         if (breakShield) disableShield(target);
         DamageSource source = DamageSource.builder(DamageType.SONIC_BOOM)
                 .withCausingEntity(caster)

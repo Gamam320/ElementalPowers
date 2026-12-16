@@ -2,12 +2,15 @@
 # (Gold is mythic: it is never given this way. See "Gold Core" in the README.)
 random-element-on-join: true
 
-# F = ability 1, Shift+F = ability 2 (replaces the offhand-swap key for players with an element).
-# Ability 3 is command-only. Commands: /a1 /a2 /a3 (or /ability <n>) - bind them with any keybind/macro mod.
-hotkeys: true
+# Abilities are used with /a1 /a2 /a3 (or /ability <n>): bind those commands to keys with any command-keybind mod.
 
 # Fire passive: chance (0.0 - 1.0) to set an entity on fire when you hit it.
 ignite-chance: 0.15
+
+# ---- Damage cap ----
+# Nothing the PLUGIN does (abilities, mythic weapon effects) can hit for more than this many hearts at once.
+# Normal player damage (crits, sprint hits, arrows, ...) is never capped.
+damage-cap-hearts: 6
 
 # ---- Halo (the always-on ring floating above your head) ----
 # How far above your eyes the halo floats.
@@ -84,10 +87,13 @@ lunge-cooldown-seconds: 20
 core-item-model: ""
 gold-core-item-model: ""
 
-# ---- Mythic weapons (op-only: /mythic give <weapon> [player]) ----
+# ---- Mythic weapons (op-only: /mythic give <weapon> [player] [replace]) ----
+# Only ONE of each exists on the server. Every weapon: SHIFT + right-click.
 mythic:
   # Multiplier when the wielder has a matching element (more bolts, damage, duration).
   boost: 1.5
+  # Seconds before the same weapon's ability can be used again. (Black Star Dagger: energy only, no cooldown.)
+  cooldown-seconds: 180
   # Energy (bubbles) each weapon use costs. Zephyr's lightning is free.
   costs:
     solis: 7
@@ -95,9 +101,36 @@ mythic:
     tidal_blade: 7
     black_star_dagger: 4
     radiance: 6
-  # Black Star Dagger and Radiance share these: total damage per hit and attacks per second.
-  # (A diamond sword is 7 damage at 1.6 speed. Changes apply to weapons given AFTER the change.)
-  dagger-damage: 4.0
-  dagger-attack-speed: 3.0
+  # Black Star Dagger teleport range in blocks (+10 if you're Dark).
+  dagger-range: 45
+  # Solis also carries the spear's own Lunge at this level (0 = none). Mythics ignore the lunge cooldown.
+  solis-lunge-level: 3
+  # true = each weapon uses its own item model from the resource pack, so ONLY the mythic items look special.
+  custom-models: true
+  # Tidal Blade: the most drowning damage one target can take from one activation (hearts).
+  drowning-max-hearts: 6
+  # Weapon particles (glow at the hand, swing trail) are shown to you as well as to other players.
+  particles-visible-to-owner: true
   # Zephyr: minimum time between its lightning volleys.
   zephyr-delay-ms: 1500
+  # Damage and attack speed per weapon (netherite equivalents by default). Applies to weapons given AFTER a change.
+  # stats:
+  #   tidal_blade: { damage: 8.0, speed: 1.6 }
+
+# ---- Netherite gear ----
+# true = netherite swords, axes, spears and all armor can't be made at a smithing table (pickaxe, shovel, hoe still can).
+block-netherite-crafting: true
+# true = maces can't be crafted (they can still be given with /mythic give zephyr).
+block-mace-crafting: true
+
+# ---- Resource pack ----
+# Put a DIRECT download link to your pack zip here and the plugin sends it to players on join, checks the link works,
+# works out the SHA-1 itself and logs exactly what is wrong if it doesn't. (Leave the server.properties pack empty.)
+resource-pack:
+  url: ""
+  required: false
+  prompt: "ElementalPowers textures"
+
+# ---- Troubleshooting ----
+# true = logs every ability attempt to the console. /ability info shows your own state in game.
+debug: false
